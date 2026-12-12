@@ -1,18 +1,25 @@
-"""Zone scanner: all NSE F&O stocks, 15/25/60/75/125 min + daily.
+"""Zone scanner: all NSE F&O stocks (cash prices), 15/25/60/75/125 min + daily.
 
-Each run:
-- pulls 5-minute candles from Angel One and builds every timeframe from them
+History kept in store/ (restored from the GitHub Actions cache each run):
+  15-minute candles, 3 years  -> 15m (2y), 60m (3y), 75m (3y) charts
+  5-minute candles,  2 years  -> 25m (2y), 125m (2y) charts
+  daily candles,     5 years  -> daily chart
+Each run adds only the newest candles. Older history is filled in by "backfill",
+which runs on manual runs and weekends (Angel One allows ~90-180 days per request).
+
+Each run then:
 - finds fresh demand/supply zone touches and sends them to Telegram (once each)
-- writes chart data for every stock into site/data/ for the phone chart app
-Daily history is fetched once per day and kept in daily_cache.json.
+- writes chart files for the phone app into site/data/
 Credentials come from environment variables (GitHub Secrets).
 """
 import json
 import os
 import sys
+import threading
 import time
-from urllib.parse import quote
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -23,13 +30,25 @@ from SmartApi import SmartConnect
 from zones import analyze, resample_intraday
 
 IST = ZoneInfo("Asia/Kolkata")
-INTRADAY_TF = [15, 25, 60, 75, 125]
 SCRIP_MASTER = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 STATE_FILE = "state.json"
-DAILY_CACHE = "daily_cache.json"
+STORE = "store"
 SITE_DATA = os.path.join("site", "data")
-CHART_BARS = 150   # candles per timeframe sent to the chart app
-REQ_GAP = 0.4      # seconds between API calls (Angel allows ~3/sec for candle data)
+COLS = ["open", "high", "low", "close", "volume"]
+
+# source data: Angel interval, days per request, days of history to keep
+SOURCES = {
+    "15": ("FIFTEEN_MINUTE", 170, 3 * 365 + 10),
+    "5": ("FIVE_MINUTE", 85, 2 * 365 + 10),
+}
+DAILY_DAYS = 5 * 365
+# chart timeframe -> (source, minutes, years of history shown)
+TIMEFRAMES = {"15m": ("15", 15, 2), "25m": ("5", 25, 2), "60m": ("15", 60, 3),
+              "75m": ("15", 75, 3), "125m": ("5", 125, 2)}
+NEAR = 0.01                 # "near a zone" = within 1%
+RATE = 2.5                  # API requests per second (Angel limit: 3/s)
+BACKFILL_MAX_REQUESTS = int(os.environ.get("BACKFILL_MAX_REQUESTS", "1500"))
+BACKFILL_MINUTES = float(os.environ.get("BACKFILL_MINUTES", "24"))
 
 
 def env(name, required=True):
@@ -76,123 +95,233 @@ def fno_stocks():
     return dict(sorted(out.items()))
 
 
-def candles(api, token, interval, days, now):
-    params = {
-        "exchange": "NSE",
-        "symboltoken": token,
-        "interval": interval,
-        "fromdate": (now - timedelta(days=days)).strftime("%Y-%m-%d 09:15"),
-        "todate": now.strftime("%Y-%m-%d %H:%M"),
-    }
-    for attempt in range(3):
+# ---------- rate-limited candle fetching ----------
+_lock = threading.Lock()
+_next_slot = [0.0]
+request_count = [0]
+
+
+def _wait_slot():
+    with _lock:
+        now = time.monotonic()
+        slot = max(now, _next_slot[0])
+        _next_slot[0] = slot + 1.0 / RATE
+        request_count[0] += 1
+    time.sleep(max(0.0, slot - time.monotonic()))
+
+
+def fetch(api, token, interval, start, end):
+    """Candles between start and end. Returns (DataFrame, ok). ok=False means the call failed."""
+    params = {"exchange": "NSE", "symboltoken": token, "interval": interval,
+              "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")}
+    for attempt in range(4):
+        _wait_slot()
         try:
             res = api.getCandleData(params)
-            time.sleep(REQ_GAP)
-            if res and res.get("status") and res.get("data"):
-                df = pd.DataFrame(res["data"], columns=["time", "open", "high", "low", "close", "volume"])
-                df["time"] = pd.to_datetime(df["time"]).dt.tz_convert(IST).dt.tz_localize(None)
-                return df.set_index("time").astype(float)
-            return pd.DataFrame()
         except Exception:
-            time.sleep(2 + attempt * 2)
-    return pd.DataFrame()
+            time.sleep(2 + attempt * 3)
+            continue
+        if res and res.get("status"):
+            rows = res.get("data") or []
+            if not rows:
+                return pd.DataFrame(columns=COLS), True
+            df = pd.DataFrame(rows, columns=["time"] + COLS)
+            df["time"] = pd.to_datetime(df["time"]).dt.tz_convert(IST).dt.tz_localize(None)
+            return df.set_index("time").astype(float), True
+        time.sleep(2 + attempt * 3)  # rate-limit or server error: wait and retry
+    return pd.DataFrame(columns=COLS), False
 
 
-def load_json(path, default):
+# ---------- history store ----------
+def store_path(name, src):
+    return os.path.join(STORE, f"{name.replace('/', '_')}.{src}.pkl.gz")
+
+
+def load_store(name, src):
     try:
-        with open(path) as f:
-            return json.load(f)
+        return pd.read_pickle(store_path(name, src))
     except Exception:
-        return default
+        return pd.DataFrame(columns=COLS)
 
 
-def daily_history(api, stocks, now, today):
-    """Completed daily candles before today, fetched once per day and cached."""
-    cache = load_json(DAILY_CACHE, {})
-    if cache.get("date") != today:
-        data = {}
-        for name, token in stocks.items():
-            df = candles(api, token, "ONE_DAY", 400, now)
-            if not df.empty:
-                df = df[df.index.normalize() < pd.Timestamp(today)]
-                data[name] = [[t.strftime("%Y-%m-%d"), *map(float, r)]
-                              for t, r in zip(df.index, df[["open", "high", "low", "close", "volume"]].values)]
-        cache = {"date": today, "data": data}
-        with open(DAILY_CACHE, "w") as f:
-            json.dump(cache, f)
-    out = {}
-    for name, rows in cache.get("data", {}).items():
-        df = pd.DataFrame(rows, columns=["time", "open", "high", "low", "close", "volume"])
-        df["time"] = pd.to_datetime(df["time"])
-        out[name] = df.set_index("time")
-    return out
+def save_store(name, src, df):
+    df.to_pickle(store_path(name, src))
 
 
+def merge(old, new, keep_days, now):
+    if new.empty:
+        df = old
+    elif old.empty:
+        df = new
+    else:
+        df = pd.concat([old, new])
+        df = df[~df.index.duplicated(keep="last")]
+    df = df.sort_index()
+    return df[df.index >= now - timedelta(days=keep_days)]
+
+
+def update_stock(api, name, token, now, today, meta, refresh_daily):
+    """Add the newest candles to this stock's stores. Returns the number of failed calls."""
+    failed = 0
+    for src, (interval, chunk, keep) in SOURCES.items():
+        df = load_store(name, src)
+        start = now - timedelta(days=chunk) if df.empty else max(df.index[-1] - timedelta(days=2),
+                                                                    now - timedelta(days=chunk))
+        new, ok = fetch(api, token, interval, start, now)
+        failed += not ok
+        save_store(name, src, merge(df, new, keep, now))
+    if refresh_daily:
+        new, ok = fetch(api, token, "ONE_DAY", now - timedelta(days=DAILY_DAYS), now)
+        failed += not ok
+        if ok and not new.empty:
+            save_store(name, "D", new[new.index.normalize() < pd.Timestamp(today)])
+    return failed
+
+
+def backfill(api, stocks, now, meta, deadline):
+    """Fetch older history, one chunk at a time, until each store reaches its target."""
+    start_count = request_count[0]
+
+    def out_of_budget():
+        return time.monotonic() > deadline or request_count[0] - start_count >= BACKFILL_MAX_REQUESTS
+
+    def one_stock(item):
+        name, token = item
+        for src, (interval, chunk, keep) in SOURCES.items():
+            key = f"{name}|{src}"
+            fails = 0
+            while not meta["complete"].get(key) and fails < 2:
+                if out_of_budget():
+                    return
+                df = load_store(name, src)
+                target = now - timedelta(days=keep - 5)
+                if df.empty:
+                    break
+                if df.index[0] <= target:
+                    meta["complete"][key] = True
+                    break
+                end = df.index[0] - timedelta(minutes=1)
+                old, ok = fetch(api, token, interval, end - timedelta(days=chunk), end)
+                if not ok:
+                    fails += 1
+                    continue
+                if old.empty:
+                    meta["complete"][key] = True   # Angel One has no older data
+                    break
+                save_store(name, src, merge(df, old, keep, now))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(one_stock, stocks.items()))
+
+
+# ---------- outputs ----------
 def today_candle(df5, today):
     d = df5[df5.index.normalize() == pd.Timestamp(today)]
     if d.empty:
-        return pd.DataFrame()
+        return pd.DataFrame(columns=COLS)
     return pd.DataFrame({"open": [d["open"].iloc[0]], "high": [d["high"].max()], "low": [d["low"].min()],
                          "close": [d["close"].iloc[-1]], "volume": [d["volume"].sum()]},
                         index=[pd.Timestamp(today)])
 
 
-def chart_payload(df, zones, tf):
-    """Last CHART_BARS candles plus the zones still alive, for the phone app."""
-    df = df.iloc[-CHART_BARS:]
-    if df.empty:
-        return None
-    fmt = "%d-%m-%y" if tf == "D" else "%d-%m %H:%M"
-    out_z = []
-    for z in zones:
-        out_z.append({"k": z["kind"][0], "t": round(float(z["top"]), 2), "b": round(float(z["bottom"]), 2),
-                      "s": z["start"].strftime(fmt) if z["start"] >= df.index[0] else df.index[0].strftime(fmt),
-                      "x": bool(z["touched"])})
+def epoch(ts):
+    # IST wall-clock time written as if it were UTC; the app reads it back the same way
+    return int((ts - pd.Timestamp("1970-01-01")).total_seconds())
+
+
+def chart_file(df, zones):
     return {
-        "c": [[t.strftime(fmt), round(o, 2), round(h, 2), round(l, 2), round(c, 2)]
-              for t, (o, h, l, c) in zip(df.index, df[["open", "high", "low", "close"]].values)],
-        "z": out_z,
+        "t": [epoch(t) for t in df.index],
+        "o": [round(float(v), 2) for v in df["open"]],
+        "h": [round(float(v), 2) for v in df["high"]],
+        "l": [round(float(v), 2) for v in df["low"]],
+        "c": [round(float(v), 2) for v in df["close"]],
+        "z": [{"k": z["kind"][0], "t": round(float(z["top"]), 2), "b": round(float(z["bottom"]), 2),
+               "s": epoch(df.index[z["created"]]), "x": bool(z["touched"])} for z in zones],
     }
+
+
+def zone_status(px, zones, tf):
+    out = []
+    for z in zones:
+        if z["touched"]:
+            continue
+        if z["bottom"] <= px <= z["top"]:
+            out.append([tf, z["kind"][0], "in"])
+        else:
+            dist = (px - z["top"]) / px if z["kind"] == "demand" else (z["bottom"] - px) / px
+            if 0 <= dist <= NEAR:
+                out.append([tf, z["kind"][0], "near"])
+    return out
 
 
 def main():
     now = datetime.now(IST).replace(tzinfo=None)
     today = now.strftime("%Y-%m-%d")
     market_closed = now.hour * 60 + now.minute >= 15 * 60 + 30
+    manual = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch") != "schedule"
+    do_backfill = manual or now.weekday() >= 5
+    t0 = time.monotonic()
 
-    st = load_json(STATE_FILE, {})
+    st = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
     if st.get("date") != today:
         st = {"date": today, "sent": [], "signals": []}
     st.setdefault("signals", [])
     sent = set(st.get("sent", []))
 
+    os.makedirs(STORE, exist_ok=True)
+    meta_path = os.path.join(STORE, "meta.json")
+    meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
+    meta.setdefault("complete", {})
+    refresh_daily = meta.get("daily_date") != today
+
     api = login()
     stocks = fno_stocks()
-    daily = daily_history(api, stocks, now, today)
+
+    # 1) newest candles for every stock (3 parallel workers, shared rate limit)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        failed = sum(pool.map(lambda kv: update_stock(api, kv[0], kv[1], now, today, meta, refresh_daily),
+                              stocks.items()))
+    if refresh_daily:
+        meta["daily_date"] = today
+    print(f"updated {len(stocks)} stocks, {request_count[0]} requests, {failed} failed calls")
+
+    # 2) older history (manual runs and weekends only, to stay inside Angel One's hourly limit)
+    if do_backfill:
+        before = request_count[0]
+        backfill(api, stocks, now, meta, t0 + BACKFILL_MINUTES * 60)
+        left = sum(1 for n in stocks for s in SOURCES if not meta["complete"].get(f"{n}|{s}"))
+        print(f"backfill: {request_count[0] - before} requests, {left} of {len(stocks) * len(SOURCES)} histories still filling")
+        if left:
+            print("Run the workflow again to continue filling history.")
+
+    # 3) zones, signals and chart files
     os.makedirs(SITE_DATA, exist_ok=True)
     url = app_url()
-    lines = []
-
-    for name, token in stocks.items():
-        df5 = candles(api, token, "FIVE_MINUTE", 45, now)
-        if not df5.empty:
-            df5 = df5[df5.index + timedelta(minutes=5) <= now]  # drop the forming 5-min candle
-        frames = {f"{m}m": resample_intraday(df5, m, now) for m in INTRADAY_TF}
-        d = daily.get(name, pd.DataFrame())
-        if market_closed and not df5.empty:
-            d = pd.concat([d, today_candle(df5, today)])
+    lines, summary = [], {}
+    for name in stocks:
+        src = {s: load_store(name, s) for s in SOURCES}
+        frames = {}
+        for tf, (s, minutes, years) in TIMEFRAMES.items():
+            df = resample_intraday(src[s], minutes, now)
+            frames[tf] = df[df.index >= now - timedelta(days=365 * years)]
+        d = load_store(name, "D")
+        if market_closed and not src["5"].empty:
+            d = pd.concat([d, today_candle(src["5"], today)])
         frames["D"] = d
 
-        payload = {"s": name, "u": now.strftime("%d-%b %H:%M"), "tf": {}}
+        folder = os.path.join(SITE_DATA, name)
+        os.makedirs(folder, exist_ok=True)
+        status, last_px = [], None
         for tf, df in frames.items():
             if df is None or df.empty:
                 continue
             signals, zones = analyze(df)
-            for z in zones:
-                z["start"] = df.index[z["created"]]
-            p = chart_payload(df, zones, tf)
-            if p:
-                payload["tf"][tf] = p
+            with open(os.path.join(folder, f"{tf}.json"), "w") as f:
+                json.dump(chart_file(df, zones), f, separators=(",", ":"))
+            px = float(df["close"].iloc[-1])
+            last_px = px if tf == "15m" or last_px is None else last_px
+            status += zone_status(px, zones, tf)
             if tf == "D" and not market_closed:
                 continue  # daily signals only on a completed day
             for s in signals:
@@ -207,19 +336,21 @@ def main():
                 st["signals"].append({"s": name, "tf": tf, "k": s["kind"][0],
                                       "b": round(float(s["bottom"]), 2), "t": round(float(s["top"]), 2),
                                       "c": round(s["close"], 2), "at": now.strftime("%H:%M")})
-        with open(os.path.join(SITE_DATA, f"{name}.json"), "w") as f:
-            json.dump(payload, f, separators=(",", ":"))
+        status.sort(key=lambda x: x[2] != "in")
+        summary[name] = {"p": round(last_px, 2) if last_px is not None else None, "z": status[:6]}
 
     if lines:
         telegram(f"Zone signals {now:%d-%b %H:%M}\n\n" + "\n\n".join(lines))
     with open(os.path.join(SITE_DATA, "index.json"), "w") as f:
         json.dump({"u": now.strftime("%d-%b-%Y %H:%M"), "stocks": list(stocks),
-                   "signals": st["signals"][::-1]}, f, separators=(",", ":"))
-    print(f"{len(stocks)} stocks scanned, {len(lines)} new signals")
-
+                   "signals": st["signals"][::-1], "sum": summary}, f, separators=(",", ":"))
     st["sent"] = sorted(sent)
     with open(STATE_FILE, "w") as f:
         json.dump(st, f)
+    print(f"{len(lines)} new signals")
+
+    with open(meta_path, "w") as f:
+        json.dump(meta, f)
 
 
 if __name__ == "__main__":
