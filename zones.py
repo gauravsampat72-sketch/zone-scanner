@@ -35,9 +35,14 @@ def atr(df, length=ATR_LEN):
 
 def find_signals(df):
     """Return signals fired on the LAST row of df (df = completed candles only)."""
+    return analyze(df)[0]
+
+
+def analyze(df):
+    """Return (signals on the last candle, zones still alive at the end)."""
     n = len(df)
     if n < ATR_LEN + MAX_BASE + 2:
-        return []
+        return [], []
     o, h, l, c = (df[k].values for k in ("open", "high", "low", "close"))
     a = atr(df)
     body = np.abs(c - o)
@@ -89,7 +94,7 @@ def find_signals(df):
     for s in signals:
         s["close"] = float(c[-1])
         s["time"] = df.index[-1]
-    return signals
+    return signals, zones
 
 
 def resample_intraday(df5, minutes, now):
