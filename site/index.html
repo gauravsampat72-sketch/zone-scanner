@@ -1,1 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Zones">
+<meta name="theme-color" content="#ffffff">
+<title>Zone Scanner</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#6b7280; --line:#e5e7eb;
+          --green:#16a34a; --red:#dc2626; --accent:#2563eb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1115; --card:#181b22; --text:#e8eaef; --muted:#9aa3b2; --line:#2a2f3a; }
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font:15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background:var(--bg); color:var(--text); padding-bottom:env(safe-area-inset-bottom); }
+  header { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line);
+           padding:calc(10px + env(safe-area-inset-top)) 14px 10px; display:flex; align-items:center; gap:10px; }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  header small { color:var(--muted); font-size:12px; }
+  button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; }
+  .icon-btn { padding:6px 10px; border-radius:8px; border:1px solid var(--line); background:var(--card); }
+  main { padding:12px 12px 40px; max-width:820px; margin:0 auto; }
+  .search { width:100%; padding:11px 12px; font-size:16px; border-radius:10px; border:1px solid var(--line);
+            background:var(--card); color:var(--text); }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:18px 4px 8px; }
+  .list { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .row { display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line); width:100%; text-align:left; }
+  .row:last-child { border-bottom:0; }
+  .dot { width:10px; height:10px; border-radius:50%; flex:none; }
+  .dot.d { background:var(--green); } .dot.s { background:var(--red); }
+  .row .name { font-weight:600; }
+  .row .sub { color:var(--muted); font-size:13px; }
+  .row .grow { flex:1; min-width:0; }
+  .tag { font-size:12px; padding:2px 7px; border-radius:6px; border:1px solid var(--line); color:var(--muted); }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .chip { padding:8px 11px; border-radius:9px; background:var(--card); border:1px solid var(--line); font-weight:500; }
+  .empty { padding:16px; color:var(--muted); text-align:center; }
+  .tfbar { display:flex; gap:5px; padding:2px 0 10px; }
+  .tf { padding:9px 0; border-radius:9px; border:1px solid var(--line); background:var(--card); font-weight:600; flex:1 1 0; min-width:0; }
+  .tf.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #chart { width:100%; height:62vh; min-height:340px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  .legend { display:flex; gap:14px; color:var(--muted); font-size:12px; margin:8px 4px; flex-wrap:wrap; }
+  .sw { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:-2px; margin-right:4px; }
+  .zones { margin-top:10px; }
+  .hidden { display:none; }
+  .note { color:var(--muted); font-size:12px; margin:14px 4px; }
+  .star { font-size:20px; line-height:1; padding:6px 10px; border-radius:8px; border:1px solid var(--line); background:var(--card); }
+  .star.on { color:#f59e0b; }
+  .pill { display:inline-block; font-size:12px; padding:1px 7px; border-radius:6px; margin:2px 4px 0 0; }
+  .pill.d { background:rgba(22,163,74,.15); color:var(--green); }
+  .pill.s { background:rgba(220,38,38,.15); color:var(--red); }
+</style>
+</head>
+<body>
+<header>
+  <button id="back" class="icon-btn hidden" aria-label="Back">‹ Back</button>
+  <div style="flex:1;min-width:0">
+    <h1 id="title">Zone Scanner</h1>
+    <small id="updated">Loading…</small>
+  </div>
+  <button id="star" class="star hidden" aria-label="Add to watchlist">☆</button>
+  <button id="refresh" class="icon-btn" aria-label="Refresh">↻</button>
+</header>
 
+<main>
+  <section id="home">
+    <input id="q" class="search" type="search" placeholder="Search stock (e.g. RELIANCE)" autocomplete="off" autocapitalize="characters">
+    <div id="results" class="chips" style="margin-top:10px"></div>
+    <h2>Watchlist</h2>
+    <div id="watch" class="list"><div class="empty">Open a stock and tap ☆ to add it here.</div></div>
+    <h2>Today's signals</h2>
+    <div id="signals" class="list"><div class="empty">Loading…</div></div>
+    <p class="note">Signals mark a candle touching a fresh demand or supply zone. They are chart conditions to review, not trade instructions.</p>
+  </section>
+
+  <section id="view" class="hidden">
+    <div class="tfbar" id="tfbar"></div>
+    <div id="chart"></div>
+    <div class="legend">
+      <span><span class="sw" style="background:rgba(22,163,74,.35)"></span>Demand (fresh)</span>
+      <span><span class="sw" style="background:rgba(220,38,38,.35)"></span>Supply (fresh)</span>
+      <span><span class="sw" style="background:rgba(120,120,120,.25)"></span>Lighter = already tested</span>
+    </div>
+    <div id="zonelist" class="list zones"></div>
+  </section>
+</main>
+
+<script>
+const TFS = ["15m","25m","60m","75m","125m","D"];
+const $ = id => document.getElementById(id);
+let index = null, stockCache = {}, chart = null, current = null;
+
+const NEAR = 0.01;   // "near" = within 1% of a zone
+function loadWatch(){ try { return JSON.parse(localStorage.getItem("watch") || "[]"); } catch(e){ return []; } }
+function saveWatch(w){ try { localStorage.setItem("watch", JSON.stringify(w)); } catch(e){} }
+let watch = loadWatch();
+
+function zoneStatus(data){
+  // For each timeframe: is the last close inside or within 1% of a fresh (untested) zone?
+  const out = [];
+  TFS.forEach(tf => {
+    const d = data.tf[tf]; if(!d || !d.c.length) return;
+    const px = d.c[d.c.length-1][4];
+    d.z.forEach(z => {
+      if(z.x) return;
+      const inside = px >= z.b && px <= z.t;
+      const dist = z.k === "d" ? (px - z.t) / px : (z.b - px) / px;
+      if(inside) out.push({tf, k:z.k, txt:`in ${z.k==="d"?"demand":"supply"} ${tf}`, r:0});
+      else if(dist >= 0 && dist <= NEAR) out.push({tf, k:z.k, txt:`near ${z.k==="d"?"demand":"supply"} ${tf}`, r:1});
+    });
+  });
+  return out.sort((a,b) => a.r - b.r);
+}
+
+let watchRun = 0;
+async function renderWatch(){
+  const run = ++watchRun;
+  const box = $("watch");
+  if(!watch.length){ box.innerHTML = '<div class="empty">Open a stock and tap ☆ to add it here.</div>'; return; }
+  box.innerHTML = "";
+  for(const sym of watch){
+    if(run !== watchRun) return;   // a newer render started
+    const b = document.createElement("button"); b.className = "row";
+    b.onclick = () => { location.hash = `${sym}/75m`; };
+    b.innerHTML = `<span class="grow"><div class="name">${sym}</div><div class="sub">Loading…</div></span>`;
+    box.appendChild(b);
+    try {
+      const data = stockCache[sym] || (stockCache[sym] = await getJSON("data/" + encodeURIComponent(sym) + ".json"));
+      const anyTf = data.tf["D"] || data.tf["75m"] || Object.values(data.tf)[0];
+      const px = anyTf ? anyTf.c[anyTf.c.length-1][4] : null;
+      const st = zoneStatus(data);
+      b.innerHTML = `<span class="grow"><div class="name">${sym}</div>
+        <div>${st.length ? st.slice(0,4).map(x => `<span class="pill ${x.k}">${x.txt}</span>`).join("")
+                         : '<span class="sub">Not at any fresh zone</span>'}</div></span>
+        <span class="sub">${px !== null ? fmt(px) : ""}</span>`;
+    } catch(e){
+      b.querySelector(".sub").textContent = "No data";
+    }
+  }
+}
+
+function updateStar(){
+  const on = current && watch.includes(current.sym);
+  $("star").textContent = on ? "★" : "☆";
+  $("star").classList.toggle("on", !!on);
+}
+
+function fmt(n){ return Number(n).toLocaleString("en-IN",{maximumFractionDigits:2}); }
+
+async function getJSON(path){
+  const v = index ? encodeURIComponent(index.u) : Date.now();
+  const r = await fetch(path + "?v=" + v, {cache:"no-store"});
+  if(!r.ok) throw new Error(path + " " + r.status);
+  return r.json();
+}
+
+async function loadIndex(){
+  index = null; stockCache = {};
+  try {
+    index = await getJSON("data/index.json");
+    $("updated").textContent = "Updated " + index.u;
+  } catch(e){
+    $("updated").textContent = "No data yet: run the scanner once";
+    $("signals").innerHTML = '<div class="empty">No data yet.</div>';
+    return;
+  }
+  renderSignals(); renderSearch(); renderWatch();
+}
+
+function renderSignals(){
+  const box = $("signals");
+  if(!index.signals.length){ box.innerHTML = '<div class="empty">No signals yet today.</div>'; return; }
+  box.innerHTML = "";
+  index.signals.forEach(s => {
+    const b = document.createElement("button");
+    b.className = "row";
+    b.innerHTML = `<span class="dot ${s.k}"></span>
+      <span class="grow"><div class="name">${s.s} <span class="tag">${s.tf}</span></div>
+      <div class="sub">${s.k==="d"?"Demand":"Supply"} ${fmt(s.b)} – ${fmt(s.t)} · close ${fmt(s.c)}</div></span>
+      <span class="sub">${s.at}</span>`;
+    b.onclick = () => { location.hash = `${s.s}/${s.tf}`; };
+    box.appendChild(b);
+  });
+}
+
+function renderSearch(){
+  const q = $("q").value.trim().toUpperCase();
+  const box = $("results");
+  box.innerHTML = "";
+  if(!index || !q) return;
+  index.stocks.filter(n => n.includes(q)).slice(0, 40).forEach(n => {
+    const b = document.createElement("button");
+    b.className = "chip"; b.textContent = n;
+    b.onclick = () => { location.hash = `${n}/75m`; };
+    box.appendChild(b);
+  });
+  if(!box.children.length) box.innerHTML = '<span class="sub">No match</span>';
+}
+
+async function openStock(sym, tf){
+  $("home").classList.add("hidden"); $("view").classList.remove("hidden");
+  $("back").classList.remove("hidden"); $("refresh").classList.add("hidden");
+  $("star").classList.remove("hidden");
+  $("title").textContent = sym;
+  current = {sym, tf};
+  updateStar();
+  let data = stockCache[sym];
+  if(!data){
+    try { data = stockCache[sym] = await getJSON("data/" + encodeURIComponent(sym) + ".json"); }
+    catch(e){ $("zonelist").innerHTML = '<div class="empty">No chart data for this stock.</div>'; return; }
+  }
+  $("updated").textContent = "Data " + data.u;
+  const bar = $("tfbar"); bar.innerHTML = "";
+  TFS.forEach(t => {
+    const b = document.createElement("button");
+    b.className = "tf" + (t===tf ? " on" : "");
+    b.textContent = t; b.disabled = !data.tf[t];
+    if(!data.tf[t]) b.style.opacity = .4;
+    b.onclick = () => { location.hash = `${sym}/${t}`; };
+    bar.appendChild(b);
+  });
+  draw(data.tf[tf], tf);
+}
+
+function draw(d, tf){
+  if(!chart) chart = echarts.init($("chart"), null, {renderer:"canvas"});
+  if(!d){ chart.clear(); $("zonelist").innerHTML = '<div class="empty">No data for this timeframe.</div>'; return; }
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const txt = dark ? "#9aa3b2" : "#6b7280", grid = dark ? "#2a2f3a" : "#eef0f3";
+  const x = d.c.map(r => r[0]);
+  const ohlc = d.c.map(r => [r[1], r[4], r[3], r[2]]);   // ECharts: open, close, low, high
+  const last = x[x.length-1], lastClose = d.c[d.c.length-1][4];
+  const areas = d.z.map(z => {
+    const col = z.k==="d" ? (z.x ? "rgba(22,163,74,.14)" : "rgba(22,163,74,.32)")
+                          : (z.x ? "rgba(220,38,38,.14)" : "rgba(220,38,38,.32)");
+    return [{xAxis:z.s, yAxis:z.b, itemStyle:{color:col}}, {xAxis:last, yAxis:z.t}];
+  });
+  const show = 80, start = Math.max(0, 100 - show / x.length * 100);
+  chart.setOption({
+    animation:false,
+    grid:{left:8, right:58, top:16, bottom:58},
+    tooltip:{trigger:"axis", axisPointer:{type:"cross"}, confine:true,
+      formatter: p => { const c = d.c[p[0].dataIndex];
+        return `${c[0]}<br>O ${fmt(c[1])}  H ${fmt(c[2])}<br>L ${fmt(c[3])}  C ${fmt(c[4])}`; }},
+    xAxis:{type:"category", data:x, boundaryGap:true, axisLine:{lineStyle:{color:grid}},
+      axisLabel:{color:txt, fontSize:10, hideOverlap:true}},
+    yAxis:{scale:true, position:"right", splitLine:{lineStyle:{color:grid}},
+      axisLabel:{color:txt, fontSize:10}},
+    dataZoom:[{type:"inside", start, end:100}, {type:"slider", start, end:100, height:18, bottom:8,
+      borderColor:grid, textStyle:{color:txt}}],
+    series:[{type:"candlestick", data:ohlc,
+      itemStyle:{color:"#16a34a", color0:"#dc2626", borderColor:"#16a34a", borderColor0:"#dc2626"},
+      markArea:{silent:true, data:areas},
+      markLine:{silent:true, symbol:"none", data:[{yAxis:lastClose}],
+        lineStyle:{color:"#2563eb", type:"dashed"}, label:{formatter:fmt(lastClose), color:"#2563eb"}}}]
+  }, true);
+  const zl = $("zonelist");
+  if(!d.z.length){ zl.innerHTML = '<div class="empty">No active zones on this timeframe.</div>'; return; }
+  zl.innerHTML = "";
+  [...d.z].sort((a,b) => b.t - a.t).forEach(z => {
+    const r = document.createElement("div"); r.className = "row";
+    r.innerHTML = `<span class="dot ${z.k}"></span><span class="grow">
+      <div class="name">${z.k==="d"?"Demand":"Supply"} ${fmt(z.b)} – ${fmt(z.t)}</div>
+      <div class="sub">from ${z.s} · ${z.x ? "tested" : "fresh"}</div></span>`;
+    zl.appendChild(r);
+  });
+}
+
+function route(){
+  const h = decodeURIComponent(location.hash.slice(1));
+  if(h){
+    const [sym, tf] = h.split("/");
+    openStock(sym, TFS.includes(tf) ? tf : "75m");
+  } else {
+    $("home").classList.remove("hidden"); $("view").classList.add("hidden");
+    $("back").classList.add("hidden"); $("refresh").classList.remove("hidden");
+    $("star").classList.add("hidden");
+    $("title").textContent = "Zone Scanner";
+    current = null;
+    if(index) renderWatch();
+    if(index) $("updated").textContent = "Updated " + index.u;
+  }
+}
+
+$("q").addEventListener("input", renderSearch);
+$("back").onclick = () => { location.hash = ""; };
+$("refresh").onclick = () => loadIndex();
+$("star").onclick = () => {
+  if(!current) return;
+  watch = watch.includes(current.sym) ? watch.filter(s => s !== current.sym) : [...watch, current.sym];
+  saveWatch(watch); updateStar();
+};
+addEventListener("hashchange", route);
+addEventListener("resize", () => chart && chart.resize());
+loadIndex().then(route);
+</script>
+</body>
+</html>
