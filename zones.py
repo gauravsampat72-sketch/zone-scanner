@@ -1,0 +1,118 @@
+"""Demand / supply zone logic and candle resampling.
+
+Rules (same as the TradingView indicator):
+- Departure candle: body >= DEP_MULT x ATR(14)
+- Base: 1..MAX_BASE consecutive candles right before it, each with body <= BASE_MULT x ATR
+- Demand (green departure): top = highest base body, bottom = lowest base wick
+- Supply (red departure):   top = highest base wick, bottom = lowest base body
+- A zone is broken when a candle CLOSES beyond it, and is "fresh" until price first touches it.
+- Signal = the latest completed candle is the first touch of a fresh, unbroken zone.
+"""
+import numpy as np
+import pandas as pd
+
+ATR_LEN = 14
+DEP_MULT = 1.5
+BASE_MULT = 0.6
+MAX_BASE = 4
+MAX_ZONES = 6
+SESSION_START_MIN = 9 * 60 + 15   # 09:15
+SESSION_END_MIN = 15 * 60 + 30    # 15:30
+
+
+def atr(df, length=ATR_LEN):
+    h, l, c = df["high"].values, df["low"].values, df["close"].values
+    prev_c = np.r_[np.nan, c[:-1]]
+    tr = np.nanmax(np.vstack([h - l, np.abs(h - prev_c), np.abs(l - prev_c)]), axis=0)
+    out = np.full(len(tr), np.nan)
+    if len(tr) < length:
+        return out
+    out[length - 1] = tr[:length].mean()
+    for i in range(length, len(tr)):
+        out[i] = (out[i - 1] * (length - 1) + tr[i]) / length
+    return out
+
+
+def find_signals(df):
+    """Return signals fired on the LAST row of df (df = completed candles only)."""
+    n = len(df)
+    if n < ATR_LEN + MAX_BASE + 2:
+        return []
+    o, h, l, c = (df[k].values for k in ("open", "high", "low", "close"))
+    a = atr(df)
+    body = np.abs(c - o)
+    zones = []  # dict(kind, top, bottom, created, touched)
+    signals = []
+    for t in range(n):
+        # 1) update existing zones with candle t
+        for z in list(zones):
+            if t <= z["created"]:
+                continue
+            if z["kind"] == "demand":
+                if c[t] < z["bottom"]:
+                    zones.remove(z)
+                    continue
+                hit = l[t] <= z["top"]
+            else:
+                if c[t] > z["top"]:
+                    zones.remove(z)
+                    continue
+                hit = h[t] >= z["bottom"]
+            if hit and not z["touched"]:
+                z["touched"] = True
+                if t == n - 1:
+                    signals.append(dict(z))
+        # 2) is candle t a departure with a base before it?
+        if np.isnan(a[t]) or body[t] < DEP_MULT * a[t]:
+            continue
+        nb = 0
+        for i in range(1, MAX_BASE + 1):
+            j = t - i
+            if j < 0 or np.isnan(a[j]) or body[j] > BASE_MULT * a[j]:
+                break
+            nb += 1
+        if nb == 0:
+            continue
+        idx = range(t - nb, t)
+        hi_body = max(max(o[j], c[j]) for j in idx)
+        lo_body = min(min(o[j], c[j]) for j in idx)
+        hi_wick = max(h[j] for j in idx)
+        lo_wick = min(l[j] for j in idx)
+        if c[t] > o[t]:
+            z = dict(kind="demand", top=hi_body, bottom=lo_wick, created=t, touched=False)
+        else:
+            z = dict(kind="supply", top=hi_wick, bottom=lo_body, created=t, touched=False)
+        zones.append(z)
+        same = [x for x in zones if x["kind"] == z["kind"]]
+        if len(same) > MAX_ZONES:
+            zones.remove(same[0])
+    for s in signals:
+        s["close"] = float(c[-1])
+        s["time"] = df.index[-1]
+    return signals
+
+
+def resample_intraday(df5, minutes, now):
+    """Build N-minute candles from 5-minute candles, aligned to 09:15 each day.
+    Only candles that have fully closed by `now` are returned."""
+    if df5.empty:
+        return df5
+    d = df5.copy()
+    mins = d.index.hour * 60 + d.index.minute
+    d = d[(mins >= SESSION_START_MIN) & (mins < SESSION_END_MIN)]
+    mins = d.index.hour * 60 + d.index.minute
+    bucket = (mins - SESSION_START_MIN) // minutes
+    day = d.index.normalize()
+    start = day + pd.to_timedelta(SESSION_START_MIN + bucket * minutes, unit="m")
+    g = d.groupby(start)
+    out = pd.DataFrame({
+        "open": g["open"].first(),
+        "high": g["high"].max(),
+        "low": g["low"].min(),
+        "close": g["close"].last(),
+        "volume": g["volume"].sum(),
+    })
+    end_min = np.minimum(
+        out.index.hour * 60 + out.index.minute + minutes, SESSION_END_MIN)
+    end = out.index.normalize() + pd.to_timedelta(end_min, unit="m")
+    return out[end <= now]
