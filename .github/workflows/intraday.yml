@@ -19,7 +19,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -29,15 +29,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - name: Today's date (IST)
-        id: day
-        run: echo "date=$(TZ=Asia/Kolkata date +%F)" >> "$GITHUB_OUTPUT"
-      - name: Daily history cache
-        uses: actions/cache@v4
+      - name: Restore price history
+        uses: actions/cache/restore@v4
         with:
-          path: daily_cache.json
-          key: daily-${{ steps.day.outputs.date }}
-          restore-keys: daily-
+          path: store
+          key: store-${{ github.run_id }}
+          restore-keys: store-
       - run: pip install -r requirements.txt
       - name: Scan all F&O stocks
         env:
@@ -48,6 +45,12 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: python scanner.py
+      - name: Save price history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: store
+          key: store-${{ github.run_id }}
       - name: Save sent-signal list
         run: |
           git config user.name "zone-scanner"
