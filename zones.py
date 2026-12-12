@@ -1,7 +1,8 @@
 """Demand / supply zone logic and candle resampling.
 
 Rules (same as the TradingView indicator):
-- Departure candle: body >= DEP_MULT x ATR(14)
+- Departure: one candle with body >= DEP_MULT x ATR(14), or 2-3 same-colour candles
+  whose combined move is >= MULTI_MULT x ATR
 - Base: 1..MAX_BASE consecutive candles right before it, each with body <= BASE_MULT x ATR
 - Demand (green departure): top = highest base body, bottom = lowest base wick
 - Supply (red departure):   top = highest base wick, bottom = lowest base body
@@ -15,6 +16,8 @@ ATR_LEN = 14
 DEP_MULT = 1.5
 BASE_MULT = 0.6
 MAX_BASE = 4
+MAX_DEP = 3          # departure may be up to 3 candles
+MULTI_MULT = 2.0     # combined move of a multi-candle departure, x ATR
 MAX_ZONES = 6
 SESSION_START_MIN = 9 * 60 + 15   # 09:15
 SESSION_END_MIN = 15 * 60 + 30    # 15:30
@@ -47,6 +50,7 @@ def analyze(df):
     a = atr(df)
     body = np.abs(c - o)
     zones = []  # dict(kind, top, bottom, created, touched)
+    used_bases = set()
     signals = []
     for t in range(n):
         # 1) update existing zones with candle t
@@ -67,26 +71,51 @@ def analyze(df):
                 z["touched"] = True
                 if t == n - 1:
                     signals.append(dict(z))
-        # 2) is candle t a departure with a base before it?
-        if np.isnan(a[t]) or body[t] < DEP_MULT * a[t]:
+        # 2) does a departure end at candle t, with a base before it?
+        #    departure = 1 big candle (body >= DEP_MULT x ATR), or 2-3 candles of the
+        #    same colour whose combined move is >= MULTI_MULT x ATR
+        if np.isnan(a[t]) or c[t] == o[t]:
+            continue
+        up = c[t] > o[t]
+        dep_start = None
+        for k in range(1, MAX_DEP + 1):
+            s = t - k + 1
+            if s < 1:
+                break
+            if any((c[j] > o[j]) != up or c[j] == o[j] for j in range(s, t + 1)):
+                break
+            move = abs(c[t] - o[s])
+            need = DEP_MULT if k == 1 else MULTI_MULT
+            if move >= need * a[t]:
+                dep_start = s
+                break
+        if dep_start is None:
             continue
         nb = 0
         for i in range(1, MAX_BASE + 1):
-            j = t - i
+            j = dep_start - i
             if j < 0 or np.isnan(a[j]) or body[j] > BASE_MULT * a[j]:
                 break
             nb += 1
         if nb == 0:
             continue
-        idx = range(t - nb, t)
+        b0 = dep_start - nb
+        if b0 in used_bases:
+            continue
+        used_bases.add(b0)
+        idx = range(b0, dep_start)
         hi_body = max(max(o[j], c[j]) for j in idx)
         lo_body = min(min(o[j], c[j]) for j in idx)
         hi_wick = max(h[j] for j in idx)
         lo_wick = min(l[j] for j in idx)
-        if c[t] > o[t]:
+        if up:
             z = dict(kind="demand", top=hi_body, bottom=lo_wick, created=t, touched=False)
         else:
             z = dict(kind="supply", top=hi_wick, bottom=lo_body, created=t, touched=False)
+        # skip if it repeats a zone just made from (nearly) the same base
+        if any(x["kind"] == z["kind"] and x["created"] >= t - (MAX_DEP + MAX_BASE)
+               and x["bottom"] <= z["top"] and z["bottom"] <= x["top"] for x in zones):
+            continue
         zones.append(z)
         same = [x for x in zones if x["kind"] == z["kind"]]
         if len(same) > MAX_ZONES:
