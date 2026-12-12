@@ -100,48 +100,21 @@ function loadWatch(){ try { return JSON.parse(localStorage.getItem("watch") || "
 function saveWatch(w){ try { localStorage.setItem("watch", JSON.stringify(w)); } catch(e){} }
 let watch = loadWatch();
 
-function zoneStatus(data){
-  // For each timeframe: is the last close inside or within 1% of a fresh (untested) zone?
-  const out = [];
-  TFS.forEach(tf => {
-    const d = data.tf[tf]; if(!d || !d.c.length) return;
-    const px = d.c[d.c.length-1][4];
-    d.z.forEach(z => {
-      if(z.x) return;
-      const inside = px >= z.b && px <= z.t;
-      const dist = z.k === "d" ? (px - z.t) / px : (z.b - px) / px;
-      if(inside) out.push({tf, k:z.k, txt:`in ${z.k==="d"?"demand":"supply"} ${tf}`, r:0});
-      else if(dist >= 0 && dist <= NEAR) out.push({tf, k:z.k, txt:`near ${z.k==="d"?"demand":"supply"} ${tf}`, r:1});
-    });
-  });
-  return out.sort((a,b) => a.r - b.r);
-}
-
-let watchRun = 0;
-async function renderWatch(){
-  const run = ++watchRun;
+function renderWatch(){
   const box = $("watch");
   if(!watch.length){ box.innerHTML = '<div class="empty">Open a stock and tap ☆ to add it here.</div>'; return; }
   box.innerHTML = "";
-  for(const sym of watch){
-    if(run !== watchRun) return;   // a newer render started
+  watch.forEach(sym => {
+    const info = (index && index.sum && index.sum[sym]) || {p:null, z:[]};
     const b = document.createElement("button"); b.className = "row";
     b.onclick = () => { location.hash = `${sym}/75m`; };
-    b.innerHTML = `<span class="grow"><div class="name">${sym}</div><div class="sub">Loading…</div></span>`;
+    const pills = info.z.length
+      ? info.z.slice(0,4).map(x => `<span class="pill ${x[1]}">${x[2]} ${x[1]==="d"?"demand":"supply"} ${x[0]}</span>`).join("")
+      : '<span class="sub">Not at any fresh zone</span>';
+    b.innerHTML = `<span class="grow"><div class="name">${sym}</div><div>${pills}</div></span>
+      <span class="sub">${info.p !== null ? fmt(info.p) : ""}</span>`;
     box.appendChild(b);
-    try {
-      const data = stockCache[sym] || (stockCache[sym] = await getJSON("data/" + encodeURIComponent(sym) + ".json"));
-      const anyTf = data.tf["D"] || data.tf["75m"] || Object.values(data.tf)[0];
-      const px = anyTf ? anyTf.c[anyTf.c.length-1][4] : null;
-      const st = zoneStatus(data);
-      b.innerHTML = `<span class="grow"><div class="name">${sym}</div>
-        <div>${st.length ? st.slice(0,4).map(x => `<span class="pill ${x.k}">${x.txt}</span>`).join("")
-                         : '<span class="sub">Not at any fresh zone</span>'}</div></span>
-        <span class="sub">${px !== null ? fmt(px) : ""}</span>`;
-    } catch(e){
-      b.querySelector(".sub").textContent = "No data";
-    }
-  }
+  });
 }
 
 function updateStar(){
@@ -209,22 +182,30 @@ async function openStock(sym, tf){
   $("title").textContent = sym;
   current = {sym, tf};
   updateStar();
-  let data = stockCache[sym];
-  if(!data){
-    try { data = stockCache[sym] = await getJSON("data/" + encodeURIComponent(sym) + ".json"); }
-    catch(e){ $("zonelist").innerHTML = '<div class="empty">No chart data for this stock.</div>'; return; }
-  }
-  $("updated").textContent = "Data " + data.u;
+  if(index) $("updated").textContent = "Data " + index.u;
   const bar = $("tfbar"); bar.innerHTML = "";
   TFS.forEach(t => {
     const b = document.createElement("button");
     b.className = "tf" + (t===tf ? " on" : "");
-    b.textContent = t; b.disabled = !data.tf[t];
-    if(!data.tf[t]) b.style.opacity = .4;
+    b.textContent = t;
     b.onclick = () => { location.hash = `${sym}/${t}`; };
     bar.appendChild(b);
   });
-  draw(data.tf[tf], tf);
+  $("zonelist").innerHTML = '<div class="empty">Loading chart…</div>';
+  const key = sym + "/" + tf;
+  let d = stockCache[key];
+  if(!d){
+    try { d = stockCache[key] = await getJSON("data/" + encodeURIComponent(sym) + "/" + tf + ".json"); }
+    catch(e){ d = null; }
+  }
+  if(!current || current.sym !== sym || current.tf !== tf) return;  // user moved on
+  draw(d, tf);
+}
+
+function label(sec, tf){
+  const t = new Date(sec * 1000), p = n => String(n).padStart(2, "0");
+  const day = `${p(t.getUTCDate())}-${p(t.getUTCMonth()+1)}-${String(t.getUTCFullYear()).slice(2)}`;
+  return tf === "D" ? day : `${day} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())}`;
 }
 
 function draw(d, tf){
@@ -232,28 +213,29 @@ function draw(d, tf){
   if(!d){ chart.clear(); $("zonelist").innerHTML = '<div class="empty">No data for this timeframe.</div>'; return; }
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const txt = dark ? "#9aa3b2" : "#6b7280", grid = dark ? "#2a2f3a" : "#eef0f3";
-  const x = d.c.map(r => r[0]);
-  const ohlc = d.c.map(r => [r[1], r[4], r[3], r[2]]);   // ECharts: open, close, low, high
-  const last = x[x.length-1], lastClose = d.c[d.c.length-1][4];
+  if(!d.t.length){ chart.clear(); $("zonelist").innerHTML = '<div class="empty">No data for this timeframe.</div>'; return; }
+  const x = d.t.map(s => label(s, tf));
+  const ohlc = d.t.map((_, i) => [d.o[i], d.c[i], d.l[i], d.h[i]]);   // ECharts: open, close, low, high
+  const last = x[x.length-1], lastClose = d.c[d.c.length-1];
   const areas = d.z.map(z => {
     const col = z.k==="d" ? (z.x ? "rgba(22,163,74,.14)" : "rgba(22,163,74,.32)")
                           : (z.x ? "rgba(220,38,38,.14)" : "rgba(220,38,38,.32)");
-    return [{xAxis:z.s, yAxis:z.b, itemStyle:{color:col}}, {xAxis:last, yAxis:z.t}];
+    return [{xAxis:label(z.s, tf), yAxis:z.b, itemStyle:{color:col}}, {xAxis:last, yAxis:z.t}];
   });
   const show = 80, start = Math.max(0, 100 - show / x.length * 100);
   chart.setOption({
     animation:false,
     grid:{left:8, right:58, top:16, bottom:58},
     tooltip:{trigger:"axis", axisPointer:{type:"cross"}, confine:true,
-      formatter: p => { const c = d.c[p[0].dataIndex];
-        return `${c[0]}<br>O ${fmt(c[1])}  H ${fmt(c[2])}<br>L ${fmt(c[3])}  C ${fmt(c[4])}`; }},
+      formatter: p => { const i = p[0].dataIndex;
+        return `${x[i]}<br>O ${fmt(d.o[i])}  H ${fmt(d.h[i])}<br>L ${fmt(d.l[i])}  C ${fmt(d.c[i])}`; }},
     xAxis:{type:"category", data:x, boundaryGap:true, axisLine:{lineStyle:{color:grid}},
       axisLabel:{color:txt, fontSize:10, hideOverlap:true}},
     yAxis:{scale:true, position:"right", splitLine:{lineStyle:{color:grid}},
       axisLabel:{color:txt, fontSize:10}},
     dataZoom:[{type:"inside", start, end:100}, {type:"slider", start, end:100, height:18, bottom:8,
       borderColor:grid, textStyle:{color:txt}}],
-    series:[{type:"candlestick", data:ohlc,
+    series:[{type:"candlestick", data:ohlc, large:true, largeThreshold:2000,
       itemStyle:{color:"#16a34a", color0:"#dc2626", borderColor:"#16a34a", borderColor0:"#dc2626"},
       markArea:{silent:true, data:areas},
       markLine:{silent:true, symbol:"none", data:[{yAxis:lastClose}],
@@ -266,7 +248,7 @@ function draw(d, tf){
     const r = document.createElement("div"); r.className = "row";
     r.innerHTML = `<span class="dot ${z.k}"></span><span class="grow">
       <div class="name">${z.k==="d"?"Demand":"Supply"} ${fmt(z.b)} – ${fmt(z.t)}</div>
-      <div class="sub">from ${z.s} · ${z.x ? "tested" : "fresh"}</div></span>`;
+      <div class="sub">from ${label(z.s, tf)} · ${z.x ? "tested" : "fresh"}</div></span>`;
     zl.appendChild(r);
   });
 }
