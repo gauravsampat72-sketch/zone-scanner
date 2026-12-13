@@ -42,3 +42,7 @@ jobs:
           path: site
       - id: deploy
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Retry publishing once if it failed
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
