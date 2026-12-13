@@ -59,6 +59,16 @@
   .tabbtn { flex:1; padding:9px 0; border-radius:8px; font-weight:600; color:var(--muted); }
   .tabbtn.on { background:var(--accent); color:#fff; }
   .count { font-weight:500; opacity:.8; font-size:13px; }
+  .livebar { display:flex; align-items:center; justify-content:space-between; margin:0 2px 8px; font-size:13px; color:var(--muted); }
+  .ldot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#9ca3af; margin-right:6px; }
+  .ldot.on { background:var(--green); box-shadow:0 0 0 3px rgba(22,163,74,.2); }
+  .ldot.wait { background:#f59e0b; }
+  .lin { margin-bottom:8px; }
+  .lv { text-align:right; flex:none; }
+  .ltp { font-weight:700; font-size:16px; font-variant-numeric:tabular-nums; }
+  .chg { font-size:12px; font-variant-numeric:tabular-nums; }
+  .up { color:var(--green); } .dn { color:var(--red); }
+  .ba { font-size:12px; margin-top:3px; font-variant-numeric:tabular-nums; }
 </style>
 </head>
 <body>
@@ -80,7 +90,25 @@
       <button class="tabbtn" id="tab-watch" onclick="setTab('watch')">Watchlist <span class="count" id="n-watch"></span></button>
       <button class="tabbtn" id="tab-signals" onclick="setTab('signals')">Signals <span class="count" id="n-signals"></span></button>
     </div>
-    <div id="watch" class="list"><div class="empty">Open a stock and tap ☆ to add it here.</div></div>
+    <div id="watch">
+      <div class="livebar"><span id="livestat"><span class="ldot"></span>Live prices off</span>
+        <button class="icon-btn" id="liveset" onclick="showLiveSetup(true)">⚙ Live</button></div>
+      <div id="livesetup" class="list hidden" style="padding:12px 14px;margin-bottom:10px">
+        <div class="name" style="margin-bottom:6px">Live prices from Angel One</div>
+        <div class="sub" style="margin-bottom:10px">Saved only on this iPhone, never on the website. Use the same details as your GitHub secrets.</div>
+        <input class="search lin" id="l-key" placeholder="API key" autocomplete="off" autocapitalize="off">
+        <input class="search lin" id="l-client" placeholder="Client code" autocomplete="off" autocapitalize="characters">
+        <input class="search lin" id="l-pin" placeholder="PIN" type="password" inputmode="numeric" autocomplete="off">
+        <input class="search lin" id="l-totp" placeholder="TOTP secret" autocomplete="off" autocapitalize="characters">
+        <div style="display:flex;gap:8px;margin-top:6px">
+          <button class="tabbtn on" style="flex:2" onclick="saveLive()">Save &amp; connect</button>
+          <button class="tabbtn" style="flex:1;border:1px solid var(--line)" onclick="removeLive()">Remove</button>
+          <button class="tabbtn" style="flex:1;border:1px solid var(--line)" onclick="showLiveSetup(false)">Close</button>
+        </div>
+        <div class="sub" id="l-msg" style="margin-top:8px"></div>
+      </div>
+      <div id="watchlist" class="list"><div class="empty">Open a stock and tap ☆ to add it here.</div></div>
+    </div>
     <div id="signals" class="list hidden"><div class="empty">Loading…</div></div>
     <p class="note">BUY/SELL marks a first touch of a fresh zone, or a false breakout (FB): a wick beyond the zone that closes back inside. They are chart conditions to review, not trade instructions.</p>
   </section>
@@ -120,9 +148,9 @@ function setTab(t){
 }
 
 function renderWatch(){
-  const box = $("watch");
+  const box = $("watchlist");
   $("n-watch").textContent = watch.length ? `(${watch.length})` : "";
-  if(!watch.length){ box.innerHTML = '<div class="empty">Open a stock and tap ☆ to add it here.</div>'; return; }
+  if(!watch.length){ box.innerHTML = '<div class="empty">Open a stock and tap ☆ to add it here.</div>'; liveSubscribe(); return; }
   box.innerHTML = "";
   watch.forEach(sym => {
     const info = (index && index.sum && index.sum[sym]) || {p:null, z:[]};
@@ -131,11 +159,158 @@ function renderWatch(){
     const pills = info.z.length
       ? info.z.slice(0,4).map(x => `<span class="pill ${x[1]}">${x[2]} ${x[1]==="d"?"demand":"supply"} ${x[0]}</span>`).join("")
       : '<span class="sub">Not at any fresh zone</span>';
-    b.innerHTML = `<span class="grow"><div class="name">${sym}</div><div>${pills}</div></span>
-      <span class="sub">${info.p !== null ? fmt(info.p) : ""}</span>`;
+    b.innerHTML = `<span class="grow"><div class="name">${sym}</div><div>${pills}</div>
+        <div class="ba" data-ba="${sym}"></div></span>
+      <span class="lv" data-lv="${sym}"><div class="ltp">${info.p !== null ? fmt(info.p) : ""}</div><div class="chg"></div></span>`;
     box.appendChild(b);
+    paintLive(sym);
   });
+  liveSubscribe();
 }
+
+/* ---------- live prices (Angel One SmartAPI, login kept only on this phone) ---------- */
+const LIVE = {ws:null, data:{}, subs:new Set(), timer:null, ping:null, retry:0, gotData:false};
+const lsGet = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch(e){ return null; } };
+const lsSet = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch(e){} };
+
+function liveStatus(text, cls){ $("livestat").innerHTML = `<span class="ldot ${cls||""}"></span>${text}`; }
+
+function showLiveSetup(on){
+  $("livesetup").classList.toggle("hidden", !on);
+  const c = lsGet("liveCreds") || {};
+  $("l-key").value = c.k || ""; $("l-client").value = c.c || ""; $("l-pin").value = c.p || ""; $("l-totp").value = c.t || "";
+  $("l-msg").textContent = "";
+}
+function saveLive(){
+  const c = {k:$("l-key").value.trim(), c:$("l-client").value.trim().toUpperCase(),
+             p:$("l-pin").value.trim(), t:$("l-totp").value.replace(/\s+/g, "").toUpperCase()};
+  if(!c.k || !c.c || !c.p || !c.t){ $("l-msg").textContent = "Fill in all four boxes."; return; }
+  lsSet("liveCreds", c); lsSet("liveSess", null);
+  $("l-msg").textContent = "Connecting…";
+  liveStart(true, msg => { $("l-msg").textContent = msg; if(msg === "ok") showLiveSetup(false); });
+}
+function removeLive(){
+  lsSet("liveCreds", null); lsSet("liveSess", null); liveStop();
+  showLiveSetup(false); liveStatus("Live prices off");
+}
+
+function base32(s){
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; let bits = "", out = [];
+  for(const ch of s.replace(/=+$/, "")){ const v = A.indexOf(ch); if(v < 0) throw new Error("bad TOTP secret"); bits += v.toString(2).padStart(5, "0"); }
+  for(let i = 0; i + 8 <= bits.length; i += 8) out.push(parseInt(bits.slice(i, i+8), 2));
+  return new Uint8Array(out);
+}
+async function totp(secret){
+  const key = await crypto.subtle.importKey("raw", base32(secret), {name:"HMAC", hash:"SHA-1"}, false, ["sign"]);
+  const ctr = Math.floor(Date.now() / 30000), msg = new ArrayBuffer(8), dv = new DataView(msg);
+  dv.setUint32(0, Math.floor(ctr / 2**32)); dv.setUint32(4, ctr >>> 0);
+  const h = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg)), o = h[19] & 15;
+  const code = ((h[o] & 127) << 24 | h[o+1] << 16 | h[o+2] << 8 | h[o+3]) % 1e6;
+  return String(code).padStart(6, "0");
+}
+async function angelLogin(c){
+  const r = await fetch("https://apiconnect.angelone.in/rest/auth/angelbroking/user/v1/loginByPassword", {
+    method:"POST",
+    headers:{"Content-Type":"application/json", "Accept":"application/json", "X-UserType":"USER", "X-SourceID":"WEB",
+             "X-ClientLocalIP":"127.0.0.1", "X-ClientPublicIP":"127.0.0.1", "X-MACAddress":"00:00:00:00:00:00",
+             "X-PrivateKey":c.k},
+    body:JSON.stringify({clientcode:c.c, password:c.p, totp:await totp(c.t)})});
+  const j = await r.json();
+  if(!j.status || !j.data || !j.data.feedToken) throw new Error(j.message || "login refused");
+  return {f:j.data.feedToken, day:new Date().toDateString()};
+}
+
+function liveStop(){
+  clearTimeout(LIVE.timer); clearInterval(LIVE.ping);
+  if(LIVE.ws){ LIVE.ws.onclose = null; try { LIVE.ws.close(); } catch(e){} }
+  LIVE.ws = null; LIVE.subs = new Set();
+}
+
+async function liveStart(forceLogin, report){
+  const c = lsGet("liveCreds");
+  if(!c){ liveStatus("Live prices off"); return; }
+  liveStop();
+  let sess = lsGet("liveSess");
+  if(forceLogin || !sess || sess.day !== new Date().toDateString()){
+    liveStatus("Logging in…", "wait");
+    try { sess = await angelLogin(c); lsSet("liveSess", sess); }
+    catch(e){
+      const msg = (e instanceof TypeError) ? "Angel One blocked the login from this app (browser restriction)."
+                                           : "Login failed: " + e.message;
+      liveStatus("Live: " + msg); if(report) report(msg); return;
+    }
+  }
+  liveStatus("Connecting…", "wait");
+  LIVE.gotData = false;
+  const ws = new WebSocket(`wss://smartapisocket.angelone.in/smart-stream?clientCode=${encodeURIComponent(c.c)}` +
+                          `&feedToken=${encodeURIComponent(sess.f)}&apiKey=${encodeURIComponent(c.k)}`);
+  ws.binaryType = "arraybuffer";
+  LIVE.ws = ws;
+  ws.onopen = () => {
+    LIVE.retry = 0; liveStatus("Live", "on"); if(report) report("ok");
+    LIVE.ping = setInterval(() => { try { ws.send("ping"); } catch(e){} }, 25000);
+    liveSubscribe();
+  };
+  ws.onmessage = ev => { if(typeof ev.data !== "string"){ LIVE.gotData = true; parseTick(ev.data); } };
+  ws.onclose = () => {
+    clearInterval(LIVE.ping); LIVE.ws = null; LIVE.subs = new Set();
+    if(report && !LIVE.gotData){ report("Could not connect to Angel One live feed."); report = null; }
+    const relogin = !LIVE.gotData;          // closed before any price: token probably stale
+    const wait = Math.min(30000, 2000 * 2 ** LIVE.retry++);
+    liveStatus("Reconnecting…", "wait");
+    LIVE.timer = setTimeout(() => { if(!document.hidden) liveStart(relogin && LIVE.retry > 1); }, wait);
+  };
+}
+
+function liveSubscribe(){
+  const ws = LIVE.ws;
+  if(!ws || ws.readyState !== 1 || !index || !index.tok) return;
+  const want = watch.map(s => index.tok[s]).filter(Boolean).map(String);
+  const add = want.filter(t => !LIVE.subs.has(t));
+  if(add.length){
+    ws.send(JSON.stringify({correlationID:"watch", action:1, params:{mode:3, tokenList:[{exchangeType:1, tokens:add}]}}));
+    add.forEach(t => LIVE.subs.add(t));
+  }
+}
+
+function parseTick(buf){
+  if(buf.byteLength < 51) return;
+  const dv = new DataView(buf), mode = dv.getInt8(0);
+  let tok = ""; for(let i = 2; i < 27; i++){ const b = dv.getUint8(i); if(!b) break; tok += String.fromCharCode(b); }
+  const p = off => Number(dv.getBigInt64(off, true)) / 100;
+  const d = LIVE.data[tok] || {};
+  d.ltp = p(43);
+  if(mode >= 2 && buf.byteLength >= 123) d.prev = p(115);
+  if(mode === 3 && buf.byteLength >= 347){
+    let bid = 0, ask = 0;
+    for(let k = 0; k < 10; k++){
+      const off = 147 + k * 20, flag = dv.getInt16(off, true), price = p(off + 10);
+      if(!price) continue;
+      if(flag === 1) bid = Math.max(bid, price); else ask = ask ? Math.min(ask, price) : price;
+    }
+    d.bid = bid; d.ask = ask;
+  }
+  LIVE.data[tok] = d;
+  const sym = index && index.tokSym ? index.tokSym[tok] : null;
+  if(sym) paintLive(sym);
+}
+
+function paintLive(sym){
+  const tok = index && index.tok ? String(index.tok[sym]) : null, d = tok && LIVE.data[tok];
+  if(!d) return;
+  const lv = document.querySelector(`[data-lv="${CSS.escape(sym)}"]`), ba = document.querySelector(`[data-ba="${CSS.escape(sym)}"]`);
+  if(!lv) return;
+  const ch = d.prev ? d.ltp - d.prev : 0, pc = d.prev ? ch / d.prev * 100 : 0, cls = ch >= 0 ? "up" : "dn";
+  lv.querySelector(".ltp").textContent = fmt(d.ltp);
+  lv.querySelector(".ltp").className = "ltp " + cls;
+  lv.querySelector(".chg").innerHTML = d.prev ? `<span class="${cls}">${ch >= 0 ? "▲ +" : "▼ "}${fmt(ch)} (${pc >= 0 ? "+" : ""}${pc.toFixed(2)}%)</span>` : "";
+  if(ba && (d.bid || d.ask))
+    ba.innerHTML = `<span class="up">Bid ${d.bid ? fmt(d.bid) : "–"}</span> · <span class="dn">Ask ${d.ask ? fmt(d.ask) : "–"}</span>`;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if(!document.hidden && lsGet("liveCreds") && (!LIVE.ws || LIVE.ws.readyState > 1)) liveStart(false);
+});
 
 function updateStar(){
   const on = current && watch.includes(current.sym);
@@ -156,6 +331,7 @@ async function loadIndex(){
   index = null; stockCache = {};
   try {
     index = await getJSON("data/index.json");
+    index.tokSym = {}; for(const k in (index.tok || {})) index.tokSym[String(index.tok[k])] = k;
     $("updated").textContent = "Updated " + index.u;
   } catch(e){
     $("updated").textContent = "No data yet: run the scanner once";
@@ -315,7 +491,7 @@ $("star").onclick = () => {
 };
 addEventListener("hashchange", route);
 addEventListener("resize", () => chart && chart.resize());
-loadIndex().then(route);
+loadIndex().then(() => { route(); if(lsGet("liveCreds")) liveStart(false); });
   setTab(tab);
 </script>
 </body>
