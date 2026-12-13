@@ -7,7 +7,12 @@ Rules (same as the TradingView indicator):
 - Demand (green departure): top = highest base body, bottom = lowest base wick
 - Supply (red departure):   top = highest base wick, bottom = lowest base body
 - A zone is broken when a candle CLOSES beyond it, and is "fresh" until price first touches it.
-- Signal = the latest completed candle is the first touch of a fresh, unbroken zone.
+- BUY / SELL signals:
+  * touch: first touch of a fresh demand (BUY) or supply (SELL) zone
+  * false breakout (fb): a candle's wick goes beyond the zone but it CLOSES back
+    inside - below supply top (SELL) or above demand bottom (BUY). Can repeat on
+    later tests of the zone, at most once every FB_GAP candles per zone.
+  The stop for a touch is just beyond the zone; for a false breakout, beyond that wick.
 """
 import numpy as np
 import pandas as pd
@@ -19,6 +24,7 @@ MAX_BASE = 4
 MAX_DEP = 3          # departure may be up to 3 candles
 MULTI_MULT = 2.0     # combined move of a multi-candle departure, x ATR
 MAX_ZONES = 6
+FB_GAP = 5           # candles between two false-breakout signals on the same zone
 SESSION_START_MIN = 9 * 60 + 15   # 09:15
 SESSION_END_MIN = 15 * 60 + 30    # 15:30
 
@@ -42,16 +48,17 @@ def find_signals(df):
 
 
 def analyze(df):
-    """Return (signals on the last candle, zones still alive at the end)."""
+    """Return (signals on the last candle, zones still alive at the end, all signal events).
+    Each event: dict(i=candle index, side "B"/"S", type "touch"/"fb", kind, top, bottom, stop)."""
     n = len(df)
     if n < ATR_LEN + MAX_BASE + 2:
-        return [], []
+        return [], [], []
     o, h, l, c = (df[k].values for k in ("open", "high", "low", "close"))
     a = atr(df)
     body = np.abs(c - o)
     zones = []  # dict(kind, top, bottom, created, touched)
     used_bases = set()
-    signals = []
+    events = []
     for t in range(n):
         # 1) update existing zones with candle t
         for z in list(zones):
@@ -62,15 +69,26 @@ def analyze(df):
                     zones.remove(z)
                     continue
                 hit = l[t] <= z["top"]
+                fb = l[t] < z["bottom"]          # pierced below, closed back above
+                side, stop = "B", (l[t] if fb else z["bottom"])
             else:
                 if c[t] > z["top"]:
                     zones.remove(z)
                     continue
                 hit = h[t] >= z["bottom"]
-            if hit and not z["touched"]:
+                fb = h[t] > z["top"]             # pierced above, closed back below
+                side, stop = "S", (h[t] if fb else z["top"])
+            typ = None
+            if fb and t - z.get("last_fb", -10**9) >= FB_GAP:
+                typ = "fb"
+                z["last_fb"] = t
+            elif hit and not z["touched"]:
+                typ = "touch"
+            if hit:
                 z["touched"] = True
-                if t == n - 1:
-                    signals.append(dict(z))
+            if typ:
+                events.append(dict(i=t, side=side, type=typ, kind=z["kind"],
+                                   top=float(z["top"]), bottom=float(z["bottom"]), stop=float(stop)))
         # 2) does a departure end at candle t, with a base before it?
         #    departure = 1 big candle (body >= DEP_MULT x ATR), or 2-3 candles of the
         #    same colour whose combined move is >= MULTI_MULT x ATR
@@ -120,10 +138,8 @@ def analyze(df):
         same = [x for x in zones if x["kind"] == z["kind"]]
         if len(same) > MAX_ZONES:
             zones.remove(same[0])
-    for s in signals:
-        s["close"] = float(c[-1])
-        s["time"] = df.index[-1]
-    return signals, zones
+    signals = [dict(e, close=float(c[-1]), time=df.index[-1]) for e in events if e["i"] == n - 1]
+    return signals, zones, events
 
 
 def resample_intraday(df5, minutes, now):
