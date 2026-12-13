@@ -347,7 +347,7 @@ def main():
     if lines:
         telegram(f"Zone signals {now:%d-%b %H:%M}\n\n" + "\n\n".join(lines))
     with open(os.path.join(SITE_DATA, "index.json"), "w") as f:
-        json.dump({"u": now.strftime("%d-%b-%Y %H:%M"), "stocks": list(stocks),
+        json.dump({"u": now.strftime("%d-%b-%Y %H:%M"), "stocks": list(stocks), "tok": stocks,
                    "signals": st["signals"][::-1], "sum": summary}, f, separators=(",", ":"))
     st["sent"] = sorted(sent)
     with open(STATE_FILE, "w") as f:
