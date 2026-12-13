@@ -417,11 +417,26 @@ async function openStock(sym, tf){
   const key = sym + "/" + tf;
   let d = stockCache[key];
   if(!d){
-    try { d = stockCache[key] = await getJSON("data/" + encodeURIComponent(sym) + "/" + tf + ".json"); }
+    try { d = stockCache[key] = unpack(await getJSON("data/" + encodeURIComponent(sym) + "/" + tf + ".json")); }
     catch(e){ d = null; }
   }
   if(!current || current.sym !== sym || current.tf !== tf) return;  // user moved on
   draw(d, tf);
+}
+
+function unpack(d){          // compact chart file (v2) -> t, o, h, l, c arrays
+  if(!d || d.v !== 2) return d;
+  const n = d.p.length / 4, q = d.q, r = x => Math.round(x * q * 100) / 100;
+  d.t = new Array(n); d.o = new Array(n); d.h = new Array(n); d.l = new Array(n); d.c = new Array(n);
+  let t = d.t0, prev = 0;
+  for(let i = 0; i < n; i++){
+    if(i) t += d.dt[i-1] * 60;
+    const k = i * 4;
+    d.t[i] = t; d.o[i] = r(prev + d.p[k]); d.h[i] = r(prev + d.p[k+1]); d.l[i] = r(prev + d.p[k+2]);
+    prev += d.p[k+3]; d.c[i] = r(prev);
+  }
+  delete d.p; delete d.dt;
+  return d;
 }
 
 function label(sec, tf){
