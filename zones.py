@@ -50,15 +50,31 @@ def find_signals(df):
 def analyze(df):
     """Return (signals on the last candle, zones still alive at the end, all signal events).
     Each event: dict(i=candle index, side "B"/"S", type "touch"/"fb", kind, top, bottom, stop)."""
+    sig, zones, events, _ = analyze_full(df)
+    return sig, zones, events
+
+
+def analyze_full(df):
+    """Like analyze, plus the zones that ended after giving at least one signal:
+    dict(kind, top, bottom, created, end, broken) where end = candle index where it ended."""
     n = len(df)
     if n < ATR_LEN + MAX_BASE + 2:
-        return [], [], []
+        return [], [], [], []
     o, h, l, c = (df[k].values for k in ("open", "high", "low", "close"))
     a = atr(df)
     body = np.abs(c - o)
     zones = []  # dict(kind, top, bottom, created, touched)
     used_bases = set()
     events = []
+    ended = []
+    next_id = [0]
+
+    def end_zone(z, t, broken):
+        zones.remove(z)
+        if z.get("signalled"):
+            ended.append(dict(kind=z["kind"], top=z["top"], bottom=z["bottom"], created=z["created"],
+                              end=t, broken=broken))
+
     for t in range(n):
         # 1) update existing zones with candle t
         for z in list(zones):
@@ -66,14 +82,14 @@ def analyze(df):
                 continue
             if z["kind"] == "demand":
                 if c[t] < z["bottom"]:
-                    zones.remove(z)
+                    end_zone(z, t, True)
                     continue
                 hit = l[t] <= z["top"]
                 fb = l[t] < z["bottom"]          # pierced below, closed back above
                 side, stop = "B", (l[t] if fb else z["bottom"])
             else:
                 if c[t] > z["top"]:
-                    zones.remove(z)
+                    end_zone(z, t, True)
                     continue
                 hit = h[t] >= z["bottom"]
                 fb = h[t] > z["top"]             # pierced above, closed back below
@@ -87,6 +103,7 @@ def analyze(df):
             if hit:
                 z["touched"] = True
             if typ:
+                z["signalled"] = True
                 events.append(dict(i=t, side=side, type=typ, kind=z["kind"],
                                    top=float(z["top"]), bottom=float(z["bottom"]), stop=float(stop)))
         # 2) does a departure end at candle t, with a base before it?
@@ -130,6 +147,8 @@ def analyze(df):
             z = dict(kind="demand", top=hi_body, bottom=lo_wick, created=t, touched=False)
         else:
             z = dict(kind="supply", top=hi_wick, bottom=lo_body, created=t, touched=False)
+        next_id[0] += 1
+        z["id"] = next_id[0]
         # skip if it repeats a zone just made from (nearly) the same base
         if any(x["kind"] == z["kind"] and x["created"] >= t - (MAX_DEP + MAX_BASE)
                and x["bottom"] <= z["top"] and z["bottom"] <= x["top"] for x in zones):
@@ -137,9 +156,9 @@ def analyze(df):
         zones.append(z)
         same = [x for x in zones if x["kind"] == z["kind"]]
         if len(same) > MAX_ZONES:
-            zones.remove(same[0])
+            end_zone(same[0], t, False)
     signals = [dict(e, close=float(c[-1]), time=df.index[-1]) for e in events if e["i"] == n - 1]
-    return signals, zones, events
+    return signals, zones, events, ended
 
 
 def resample_intraday(df5, minutes, now):
