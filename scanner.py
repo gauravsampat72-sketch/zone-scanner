@@ -229,7 +229,7 @@ def epoch(ts):
     return int((ts - pd.Timestamp("1970-01-01")).total_seconds())
 
 
-def chart_file(df, zones):
+def chart_file(df, zones, events):
     return {
         "t": [epoch(t) for t in df.index],
         "o": [round(float(v), 2) for v in df["open"]],
@@ -238,6 +238,8 @@ def chart_file(df, zones):
         "c": [round(float(v), 2) for v in df["close"]],
         "z": [{"k": z["kind"][0], "t": round(float(z["top"]), 2), "b": round(float(z["bottom"]), 2),
                "s": epoch(df.index[z["created"]]), "x": bool(z["touched"])} for z in zones],
+        # buy/sell marks: [time, "B"/"S", "t" touch / "f" false breakout, stop]
+        "g": [[epoch(df.index[e["i"]]), e["side"], e["type"][0], round(e["stop"], 2)] for e in events],
     }
 
 
@@ -316,25 +318,28 @@ def main():
         for tf, df in frames.items():
             if df is None or df.empty:
                 continue
-            signals, zones = analyze(df)
+            signals, zones, events = analyze(df)
             with open(os.path.join(folder, f"{tf}.json"), "w") as f:
-                json.dump(chart_file(df, zones), f, separators=(",", ":"))
+                json.dump(chart_file(df, zones, events), f, separators=(",", ":"))
             px = float(df["close"].iloc[-1])
             last_px = px if tf == "15m" or last_px is None else last_px
             status += zone_status(px, zones, tf)
             if tf == "D" and not market_closed:
                 continue  # daily signals only on a completed day
             for s in signals:
-                key = f"{name}|{tf}|{s['kind']}|{s['bottom']:.2f}|{s['top']:.2f}|{s['time']}"
+                key = f"{name}|{tf}|{s['side']}|{s['type']}|{s['bottom']:.2f}|{s['top']:.2f}|{s['time']}"
                 if key in sent:
                     continue
                 sent.add(key)
-                icon = "🟢" if s["kind"] == "demand" else "🔴"
-                lines.append(f"{icon} {name} {tf}: FRESH {s['kind']} zone "
-                             f"{s['bottom']:.2f}-{s['top']:.2f} | close {s['close']:.2f}"
+                buy = s["side"] == "B"
+                why = ("false breakout " + ("below demand" if buy else "above supply")
+                       if s["type"] == "fb" else "first touch of fresh " + s["kind"])
+                lines.append(f"{'🟢 BUY' if buy else '🔴 SELL'} {name} {tf}: {why} "
+                             f"{s['bottom']:.2f}-{s['top']:.2f}\nclose {s['close']:.2f} | SL beyond {s['stop']:.2f}"
                              + (f"\n{url}#{quote(name)}/{tf}" if url else ""))
-                st["signals"].append({"s": name, "tf": tf, "k": s["kind"][0],
+                st["signals"].append({"s": name, "tf": tf, "k": s["kind"][0], "y": s["type"][0],
                                       "b": round(float(s["bottom"]), 2), "t": round(float(s["top"]), 2),
+                                      "sl": round(s["stop"], 2),
                                       "c": round(s["close"], 2), "at": now.strftime("%H:%M")})
         status.sort(key=lambda x: x[2] != "in")
         summary[name] = {"p": round(last_px, 2) if last_px is not None else None, "z": status[:6]}
