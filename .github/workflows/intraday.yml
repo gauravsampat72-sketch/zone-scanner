@@ -6,6 +6,14 @@ on:
     - cron: "0,15,30,45 4-9 * * 1-5"
     - cron: "0,15 10 * * 1-5"
   workflow_dispatch: {}
+  # also runs by itself when you upload a new scanner file
+  # (app-only changes in site/ go live in ~1 min via deploy-app.yml)
+  push:
+    branches: [main]
+    paths:
+      - "*.py"
+      - "requirements.txt"
+      - ".github/workflows/**"
 
 permissions:
   contents: write
@@ -57,6 +65,11 @@ jobs:
           git config user.email "zone-scanner@users.noreply.github.com"
           git add state.json
           git diff --cached --quiet || (git commit -m "update state" && git pull --rebase && git push)
+      - name: Keep chart data for quick app updates
+        uses: actions/cache/save@v4
+        with:
+          path: site/data
+          key: site-data-${{ github.run_id }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
