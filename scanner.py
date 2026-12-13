@@ -27,7 +27,7 @@ import pyotp
 import requests
 from SmartApi import SmartConnect
 
-from zones import analyze, resample_intraday
+from zones import analyze_full, resample_intraday
 
 IST = ZoneInfo("Asia/Kolkata")
 SCRIP_MASTER = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
@@ -229,7 +229,7 @@ def epoch(ts):
     return int((ts - pd.Timestamp("1970-01-01")).total_seconds())
 
 
-def chart_file(df, zones, events):
+def chart_file(df, zones, events, ended):
     return {
         "t": [epoch(t) for t in df.index],
         "o": [round(float(v), 2) for v in df["open"]],
@@ -238,6 +238,10 @@ def chart_file(df, zones, events):
         "c": [round(float(v), 2) for v in df["close"]],
         "z": [{"k": z["kind"][0], "t": round(float(z["top"]), 2), "b": round(float(z["bottom"]), 2),
                "s": epoch(df.index[z["created"]]), "x": bool(z["touched"])} for z in zones],
+        # zones that gave a signal and later ended (broken = closed beyond): drawn dotted
+        "zb": [{"k": z["kind"][0], "t": round(float(z["top"]), 2), "b": round(float(z["bottom"]), 2),
+                "s": epoch(df.index[z["created"]]), "e": epoch(df.index[z["end"]]), "br": z["broken"]}
+               for z in ended],
         # buy/sell marks: [time, "B"/"S", "t" touch / "f" false breakout, stop]
         "g": [[epoch(df.index[e["i"]]), e["side"], e["type"][0], round(e["stop"], 2)] for e in events],
     }
@@ -318,9 +322,9 @@ def main():
         for tf, df in frames.items():
             if df is None or df.empty:
                 continue
-            signals, zones, events = analyze(df)
+            signals, zones, events, ended = analyze_full(df)
             with open(os.path.join(folder, f"{tf}.json"), "w") as f:
-                json.dump(chart_file(df, zones, events), f, separators=(",", ":"))
+                json.dump(chart_file(df, zones, events, ended), f, separators=(",", ":"))
             px = float(df["close"].iloc[-1])
             last_px = px if tf == "15m" or last_px is None else last_px
             status += zone_status(px, zones, tf)
