@@ -1,0 +1,44 @@
+name: Update app
+
+# Runs by itself when you upload a new app file (site/index.html).
+# Puts the new app online in about a minute, reusing the chart data
+# from the last Zone scan run (no new scan).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: app-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore chart data from the last scan
+        uses: actions/cache/restore@v4
+        with:
+          path: site/data
+          key: site-data-none
+          restore-keys: site-data-
+      - name: Stop if there is no chart data yet
+        run: |
+          test -f site/data/index.json || { echo "No saved chart data yet - run Zone scan once first."; exit 1; }
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
