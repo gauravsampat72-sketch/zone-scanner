@@ -69,6 +69,19 @@
   .chg { font-size:12px; font-variant-numeric:tabular-nums; }
   .up { color:var(--green); } .dn { color:var(--red); }
   .ba { font-size:12px; margin-top:3px; font-variant-numeric:tabular-nums; }
+  .holdrow { display:flex; align-items:center; gap:6px; margin:10px 2px 0; font-size:13px; color:var(--muted); }
+  .holdbtn { padding:4px 9px; border:1px solid var(--line); border-radius:7px; background:var(--card); color:var(--text); font-size:13px; }
+  .holdbtn.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .chartbox { position:relative; }
+  .fsbtn { position:absolute; top:8px; left:8px; width:34px; height:34px; border-radius:8px; font-size:18px; line-height:1;
+           background:var(--card); border:1px solid var(--line); color:var(--text); opacity:.9; z-index:5; }
+  body.full { overflow:hidden; }
+  body.full #chartwrap { position:fixed; inset:0; z-index:50; background:var(--bg); display:flex; flex-direction:column;
+           padding:max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+                   max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+  body.full #chartwrap .tfbar { margin:0 0 6px; }
+  body.full .chartbox { flex:1; min-height:0; }
+  body.full #chart { height:100%; min-height:0; }
 </style>
 </head>
 <body>
@@ -114,8 +127,17 @@
   </section>
 
   <section id="view" class="hidden">
-    <div class="tfbar" id="tfbar"></div>
-    <div id="chart"></div>
+    <div id="chartwrap">
+      <div class="tfbar" id="tfbar"></div>
+      <div class="chartbox"><div id="chart"></div>
+        <button id="fsbtn" class="fsbtn" onclick="toggleFull()" aria-label="Full screen">⛶</button></div>
+    </div>
+    <div class="holdrow">Crosshair: hold
+      <button class="holdbtn" data-ms="300" onclick="setHold(300)">0.3s</button>
+      <button class="holdbtn" data-ms="500" onclick="setHold(500)">0.5s</button>
+      <button class="holdbtn" data-ms="1000" onclick="setHold(1000)">1s</button>
+      <button class="holdbtn" data-ms="2000" onclick="setHold(2000)">2s</button>
+    </div>
     <div class="legend">
       <span><span class="sw" style="background:rgba(22,163,74,.35)"></span>Demand (fresh)</span>
       <span><span class="sw" style="background:rgba(220,38,38,.35)"></span>Supply (fresh)</span>
@@ -408,8 +430,48 @@ function label(sec, tf){
   return tf === "D" ? day : `${day} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())}`;
 }
 
+/* TradingView-style touch: drag = move chart; hold = crosshair (chart stays still);
+   tap = hide crosshair. */
+let HOLD_MS = 1000;
+try { HOLD_MS = Number(localStorage.getItem("holdMs")) || 1000; } catch(e){}
+function setHold(ms){
+  HOLD_MS = ms;
+  try { localStorage.setItem("holdMs", ms); } catch(e){}
+  document.querySelectorAll(".holdbtn").forEach(b => b.classList.toggle("on", Number(b.dataset.ms) === ms));
+}
+let crossOn = false;
+function crossOff(){
+  crossOn = false;
+  if(chart){ chart.dispatchAction({type:"hideTip"}); chart.dispatchAction({type:"updateAxisPointer", currTrigger:"leave"}); }
+}
+function setupCrosshair(el){
+  let timer = null, sx = 0, sy = 0, t0 = 0, moved = false, startedOn = false;
+  const pos = t => { const r = el.getBoundingClientRect(); return [t.clientX - r.left, t.clientY - r.top]; };
+  const show = t => { const [x, y] = pos(t); chart.dispatchAction({type:"showTip", x, y}); };
+  el.addEventListener("touchstart", e => {
+    clearTimeout(timer);
+    if(e.touches.length !== 1) return;                 // two fingers: normal pinch zoom
+    const t = e.touches[0]; sx = t.clientX; sy = t.clientY; t0 = e.timeStamp; moved = false;
+    startedOn = crossOn;
+    if(crossOn){ e.stopPropagation(); return; }        // crosshair on: chart must not move
+    timer = setTimeout(() => { crossOn = true; show(t); if(navigator.vibrate) navigator.vibrate(10); }, HOLD_MS);
+  }, {capture:true, passive:true});
+  el.addEventListener("touchmove", e => {
+    const t = e.touches[0];
+    if(Math.abs(t.clientX - sx) > 8 || Math.abs(t.clientY - sy) > 8){ moved = true; if(!crossOn) clearTimeout(timer); }
+    if(crossOn){ e.preventDefault(); e.stopPropagation(); show(t); }   // crosshair follows finger
+  }, {capture:true, passive:false});
+  el.addEventListener("touchend", e => {
+    clearTimeout(timer);
+    if(!crossOn) return;
+    e.stopPropagation();
+    if(startedOn && !moved && e.timeStamp - t0 < 300) crossOff();      // quick tap hides crosshair
+  }, {capture:true, passive:true});
+}
+
 function draw(d, tf){
-  if(!chart) chart = echarts.init($("chart"), null, {renderer:"canvas"});
+  if(!chart){ chart = echarts.init($("chart"), null, {renderer:"canvas"}); setupCrosshair($("chart")); }
+  crossOff(); setHold(HOLD_MS);
   if(!d){ chart.clear(); $("zonelist").innerHTML = '<div class="empty">No data for this timeframe.</div>'; return; }
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const txt = dark ? "#9aa3b2" : "#6b7280", grid = dark ? "#2a2f3a" : "#eef0f3";
@@ -444,7 +506,7 @@ function draw(d, tf){
   chart.setOption({
     animation:false,
     grid:{left:8, right:58, top:16, bottom:58},
-    tooltip:{trigger:"axis", axisPointer:{type:"cross"}, confine:true,
+    tooltip:{trigger:"axis", triggerOn:"none", axisPointer:{type:"cross"}, confine:true,
       formatter: p => { const i = p[0].dataIndex; if(i >= n) return "";
         return `${x[i]}<br>O ${fmt(d.o[i])}  H ${fmt(d.h[i])}<br>L ${fmt(d.l[i])}  C ${fmt(d.c[i])}`; }},
     xAxis:{type:"category", data:x, boundaryGap:true, axisLine:{lineStyle:{color:grid}},
@@ -499,6 +561,15 @@ $("star").onclick = () => {
 };
 addEventListener("hashchange", route);
 addEventListener("resize", () => chart && chart.resize());
+function toggleFull(on){
+  const full = on === undefined ? !document.body.classList.contains("full") : on;
+  document.body.classList.toggle("full", full);
+  $("fsbtn").textContent = full ? "✕" : "⛶";
+  $("fsbtn").setAttribute("aria-label", full ? "Exit full screen" : "Full screen");
+  setTimeout(() => chart && chart.resize(), 50);
+}
+addEventListener("hashchange", () => { if(!location.hash.includes("/")) toggleFull(false); });
+addEventListener("orientationchange", () => setTimeout(() => chart && chart.resize(), 300));
 loadIndex().then(() => { route(); if(lsGet("liveCreds")) liveStart(false); });
   setTab(tab);
 </script>
