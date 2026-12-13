@@ -45,6 +45,7 @@ DAILY_DAYS = 5 * 365
 # chart timeframe -> (source, minutes, years of history shown)
 TIMEFRAMES = {"15m": ("15", 15, 2), "25m": ("5", 25, 2), "60m": ("15", 60, 3),
               "75m": ("15", 75, 3), "125m": ("5", 125, 2)}
+INDICES = {}   # to add indices: {"NIFTY": "99926000", "BANKNIFTY": "99926009"}
 NEAR = 0.01                 # "near a zone" = within 1%
 RATE = 2.5                  # API requests per second (Angel limit: 3/s)
 BACKFILL_MAX_REQUESTS = int(os.environ.get("BACKFILL_MAX_REQUESTS", "1500"))
@@ -92,7 +93,8 @@ def fno_stocks():
     for d in data:
         if d.get("exch_seg") == "NSE" and d.get("symbol", "").endswith("-EQ") and d.get("name") in fno:
             out[d["name"]] = d["token"]
-    return dict(sorted(out.items()))
+    out = dict(sorted(out.items()))
+    return {**INDICES, **out}      # indices first in the list
 
 
 # ---------- rate-limited candle fetching ----------
@@ -230,12 +232,21 @@ def epoch(ts):
 
 
 def chart_file(df, zones, events, ended):
+    """Compact chart file (v2). Prices are whole numbers of q (0.05 = NSE tick, else 0.01),
+    each candle stored as o,h,l,c minus the previous close; times as minute gaps."""
+    px = df[["open", "high", "low", "close"]].to_numpy(dtype=float)
+    q = 0.05 if abs(px * 20 - (px * 20).round()).max() < 1e-6 else 0.01
+    ticks = (px / q).round().astype(int)
+    prev = 0
+    flat = []
+    for o, h, l, c in ticks.tolist():
+        flat += [o - prev, h - prev, l - prev, c - prev]
+        prev = c
+    secs = [epoch(t) for t in df.index]
     return {
-        "t": [epoch(t) for t in df.index],
-        "o": [round(float(v), 2) for v in df["open"]],
-        "h": [round(float(v), 2) for v in df["high"]],
-        "l": [round(float(v), 2) for v in df["low"]],
-        "c": [round(float(v), 2) for v in df["close"]],
+        "v": 2, "q": q, "t0": secs[0],
+        "dt": [(b - a) // 60 for a, b in zip(secs, secs[1:])],
+        "p": flat,
         "z": [{"k": z["kind"][0], "t": round(float(z["top"]), 2), "b": round(float(z["bottom"]), 2),
                "s": epoch(df.index[z["created"]]), "x": bool(z["touched"])} for z in zones],
         # zones that gave a signal and later ended (broken = closed beyond): drawn dotted
