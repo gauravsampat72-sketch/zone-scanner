@@ -120,6 +120,7 @@
       <span><span class="sw" style="background:rgba(22,163,74,.35)"></span>Demand (fresh)</span>
       <span><span class="sw" style="background:rgba(220,38,38,.35)"></span>Supply (fresh)</span>
       <span><span class="sw" style="background:rgba(120,120,120,.25)"></span>Lighter = already tested</span>
+      <span><span class="sw" style="border:1px dashed var(--muted)"></span>Dotted = broken zone</span>
       <span><b style="color:var(--green)">▲B</b> buy · <b style="color:var(--red)">▼S</b> sell · FB = false breakout</span>
     </div>
     <div id="zonelist" class="list zones"></div>
@@ -422,6 +423,13 @@ function draw(d, tf){
     const col = z.k==="d" ? (z.x ? "rgba(22,163,74,.14)" : "rgba(22,163,74,.32)")
                           : (z.x ? "rgba(220,38,38,.14)" : "rgba(220,38,38,.32)");
     return [{xAxis:idxOf(z.s), yAxis:z.b, itemStyle:{color:col}}, {xAxis:x.length-1, yAxis:z.t}];
+  });
+  (d.zb || []).forEach(z => {           // zones that gave a signal and later ended: dotted
+    const line = z.k==="d" ? "rgba(22,163,74,.75)" : "rgba(220,38,38,.75)";
+    areas.push([{xAxis:idxOf(z.s), yAxis:z.b,
+                 itemStyle:{color:z.k==="d" ? "rgba(22,163,74,.05)" : "rgba(220,38,38,.05)",
+                            borderColor:line, borderWidth:1, borderType:"dashed"}},
+                {xAxis:idxOf(z.e), yAxis:z.t}]);
   });
   const startValue = Math.max(0, n - 80), endValue = x.length - 1;
   const marks = (d.g || []).map(g => {
