@@ -276,8 +276,9 @@ def main():
     now = datetime.now(IST).replace(tzinfo=None)
     today = now.strftime("%Y-%m-%d")
     market_closed = now.hour * 60 + now.minute >= 15 * 60 + 30
-    manual = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch") != "schedule"
-    do_backfill = manual or now.weekday() >= 5
+    # older history is filled only when the market is closed, so market-hours scans stay quick
+    market_hours = now.weekday() < 5 and 9 * 60 <= now.hour * 60 + now.minute < 15 * 60 + 50
+    do_backfill = not market_hours
     t0 = time.monotonic()
 
     st = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}

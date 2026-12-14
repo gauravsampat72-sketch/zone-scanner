@@ -1,10 +1,15 @@
 name: Zone scan
 
 on:
+  # During market hours each scan starts the next one itself (every 15 min, last at 15:45 IST),
+  # so GitHub's unreliable timer is needed only to start the chain. These are backup starts
+  # (IST: 9:21, 10:33, 12:02, 13:34, 15:52) - if a scan is already running they just wait and do nothing new.
   schedule:
-    # Every 15 min, 09:30-15:30 IST, plus 15:45 IST for daily signals (GitHub uses UTC), Mon-Fri
-    - cron: "0,15,30,45 4-9 * * 1-5"
-    - cron: "0,15 10 * * 1-5"
+    - cron: "51 3 * * 1-5"
+    - cron: "3 5 * * 1-5"
+    - cron: "32 6 * * 1-5"
+    - cron: "4 8 * * 1-5"
+    - cron: "22 10 * * 1-5"
   workflow_dispatch: {}
   # also runs by itself when you upload a new scanner file
   # (app-only changes in site/ go live in ~1 min via deploy-app.yml)
@@ -16,6 +21,7 @@ on:
       - ".github/workflows/**"
 
 permissions:
+  actions: write
   contents: write
   pages: write
   id-token: write
@@ -27,7 +33,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -86,3 +92,21 @@ jobs:
       - name: Retry publishing once if it failed
         if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
+      - name: Start the next scan (market hours only)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(TZ=Asia/Kolkata date +%s); dow=$(TZ=Asia/Kolkata date +%u)
+          mid=$(TZ=Asia/Kolkata date -d "today 00:00" +%s)
+          mins=$(( (now - mid) / 60 ))
+          # next quarter-hour slot at least 2 minutes away
+          slot=$(( ( (mins + 2) / 15 + 1 ) * 15 ))
+          [ "$slot" -lt $((9*60+30)) ] && [ "$mins" -ge $((8*60)) ] && slot=$((9*60+30))   # first scan of the day
+          if [ "$dow" -gt 5 ] || [ "$slot" -lt $((9*60+30)) ] || [ "$slot" -gt $((15*60+45)) ]; then
+            echo "Market closed - no next scan."; exit 0
+          fi
+          wait=$(( mid + slot*60 - now ))
+          echo "Next scan at $((slot/60)):$(printf %02d $((slot%60))) IST - waiting ${wait}s"
+          sleep "$wait"
+          gh workflow run intraday.yml --ref main -R "${{ github.repository }}"
