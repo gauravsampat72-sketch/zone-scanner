@@ -47,7 +47,7 @@ TIMEFRAMES = {"15m": ("15", 15, 2), "25m": ("5", 25, 2), "60m": ("15", 60, 3),
               "75m": ("15", 75, 3), "125m": ("5", 125, 2)}
 INDICES = {}   # to add indices: {"NIFTY": "99926000", "BANKNIFTY": "99926009"}
 NEAR = 0.01                 # "near a zone" = within 1%
-RATE = 1.6                  # API requests per second (Angel limit: 3/s)
+RATE = 1.0                  # API requests per second (Angel limit: 3/s)
 BACKFILL_MAX_REQUESTS = int(os.environ.get("BACKFILL_MAX_REQUESTS", "1500"))
 BACKFILL_MINUTES = float(os.environ.get("BACKFILL_MINUTES", "24"))
 

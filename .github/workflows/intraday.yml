@@ -93,7 +93,7 @@ jobs:
         if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
       - name: Start the next scan (market hours only)
-        if: always()
+        if: success() || failure()        # not when a run is cancelled
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
