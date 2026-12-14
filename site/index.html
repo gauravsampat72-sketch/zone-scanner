@@ -240,7 +240,7 @@ async function angelLogin(c){
     body:JSON.stringify({clientcode:c.c, password:c.p, totp:await totp(c.t)})});
   const j = await r.json();
   if(!j.status || !j.data || !j.data.feedToken) throw new Error(j.message || "login refused");
-  return {f:j.data.feedToken, day:new Date().toDateString()};
+  return {f:j.data.feedToken, j:j.data.jwtToken, day:new Date().toDateString()};
 }
 
 function liveStop(){
@@ -254,7 +254,7 @@ async function liveStart(forceLogin, report){
   if(!c){ liveStatus("Live prices off"); return; }
   liveStop();
   let sess = lsGet("liveSess");
-  if(forceLogin || !sess || sess.day !== new Date().toDateString()){
+  if(forceLogin || !sess || !sess.j || sess.day !== new Date().toDateString()){
     liveStatus("Logging in…", "wait");
     try { sess = await angelLogin(c); lsSet("liveSess", sess); }
     catch(e){
@@ -428,6 +428,7 @@ async function openStock(sym, tf){
   if(!current || current.sym !== sym || current.tf !== tf) return;  // user moved on
   draw(d, tf);
   liveSubscribe();
+  if(d && await fillGap(sym, tf, d) && current && current.sym === sym && current.tf === tf) draw(d, tf);
 }
 
 function unpack(d){          // compact chart file (v2) -> t, o, h, l, c arrays
@@ -522,6 +523,53 @@ function liveCandle(sym, ltp, tsMs){
   cur.live = ltp;
   if(!liveDrawTimer) liveDrawTimer = setTimeout(liveRedraw, 400);
 }
+/* fill candles missing since the last scan, straight from Angel One (same login as live prices) */
+const ANGEL_HEADERS = {"Content-Type":"application/json", "Accept":"application/json", "X-UserType":"USER",
+  "X-SourceID":"WEB", "X-ClientLocalIP":"127.0.0.1", "X-ClientPublicIP":"127.0.0.1", "X-MACAddress":"00:00:00:00:00:00"};
+function angelTime(s){ const t = new Date(s * 1000), p = n => String(n).padStart(2, "0");
+  return `${t.getUTCFullYear()}-${p(t.getUTCMonth()+1)}-${p(t.getUTCDate())} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())}`; }
+async function fetchCandles(sym, interval, from, to, retry){
+  const c = lsGet("liveCreds"), sess = lsGet("liveSess");
+  if(!c || !sess || !sess.j) return null;
+  const r = await fetch("https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData", {
+    method:"POST", headers:{...ANGEL_HEADERS, "X-PrivateKey":c.k, "Authorization":"Bearer " + sess.j},
+    body:JSON.stringify({exchange:"NSE", symboltoken:String(index.tok[sym]), interval,
+                         fromdate:angelTime(from), todate:angelTime(to)})});
+  const j = await r.json();
+  if(j.status && Array.isArray(j.data)) return j.data;
+  if(!retry){                                   // token expired: log in again once
+    try { lsSet("liveSess", {...await angelLogin(c), f:sess.f}); } catch(e){ return null; }
+    return fetchCandles(sym, interval, from, to, true);
+  }
+  return null;
+}
+async function fillGap(sym, tf, d){
+  if(!lsGet("liveCreds") || !index || !index.tok || !index.tok[sym] || !d || !d.t.length) return false;
+  const m = tfMinutes(tf), lastT = d.t[d.t.length - 1];
+  const now = Math.floor(Date.now() / 1000) + 19800;            // IST clock written as UTC
+  if(now - lastT < (m || 1440) * 60) return false;              // nothing missing
+  const interval = !m ? "ONE_DAY" : (m % 15 === 0 ? "FIFTEEN_MINUTE" : "FIVE_MINUTE");
+  let rows;
+  try { rows = await fetchCandles(sym, interval, lastT, now); } catch(e){ return false; }
+  if(!rows || !rows.length) return false;
+  const out = [];
+  for(const r of rows){
+    const k = String(r[0]).match(/(\d+)-(\d+)-(\d+)T(\d+):(\d+)/); if(!k) continue;
+    const t = Date.UTC(+k[1], k[2]-1, +k[3], +k[4], +k[5]) / 1000, day = t - t % 86400;
+    let b;
+    if(m){ const open = day + 555 * 60; if(t < open) continue; b = open + Math.floor((t - open) / (m * 60)) * m * 60; }
+    else b = day;
+    const o = +r[1], h = +r[2], l = +r[3], c = +r[4], last = out[out.length - 1];
+    if(last && last[0] === b){ last[2] = Math.max(last[2], h); last[3] = Math.min(last[3], l); last[4] = c; }
+    else out.push([b, o, h, l, c]);
+  }
+  if(!out.length) return false;
+  const first = out[0][0];
+  while(d.t.length && d.t[d.t.length - 1] >= first){ d.t.pop(); d.o.pop(); d.h.pop(); d.l.pop(); d.c.pop(); }
+  out.forEach(([b, o, h, l, c]) => { d.t.push(b); d.o.push(o); d.h.push(h); d.l.push(l); d.c.push(c); });
+  return true;
+}
+
 function liveRedraw(){
   liveDrawTimer = null;
   if(!cur || !chart) return;
