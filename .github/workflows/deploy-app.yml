@@ -40,9 +40,14 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
+      - name: Give GitHub a moment to register the upload
+        run: sleep 10
       - id: deploy
         uses: actions/deploy-pages@v4
         continue-on-error: true
+      - name: Wait before retrying
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 45
       - name: Retry publishing once if it failed
         if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
