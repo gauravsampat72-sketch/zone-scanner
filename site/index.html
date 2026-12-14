@@ -288,7 +288,8 @@ async function liveStart(forceLogin, report){
 function liveSubscribe(){
   const ws = LIVE.ws;
   if(!ws || ws.readyState !== 1 || !index || !index.tok) return;
-  const want = watch.map(s => index.tok[s]).filter(Boolean).map(String);
+  const syms = current ? watch.concat([current.sym]) : watch;
+  const want = syms.map(s => index.tok[s]).filter(Boolean).map(String);
   const add = want.filter(t => !LIVE.subs.has(t));
   if(add.length){
     ws.send(JSON.stringify({correlationID:"watch", action:1, params:{mode:3, tokenList:[{exchangeType:1, tokens:add}]}}));
@@ -315,7 +316,11 @@ function parseTick(buf){
   }
   LIVE.data[tok] = d;
   const sym = index && index.tokSym ? index.tokSym[tok] : null;
-  if(sym) paintLive(sym);
+  if(sym){
+    paintLive(sym);
+    let ts = Date.now(); try { const e = Number(dv.getBigInt64(35, true)); if(e > 1e12) ts = e; } catch(err){}
+    liveCandle(sym, d.ltp, ts);
+  }
 }
 
 function paintLive(sym){
@@ -422,6 +427,7 @@ async function openStock(sym, tf){
   }
   if(!current || current.sym !== sym || current.tf !== tf) return;  // user moved on
   draw(d, tf);
+  liveSubscribe();
 }
 
 function unpack(d){          // compact chart file (v2) -> t, o, h, l, c arrays
@@ -484,6 +490,54 @@ function setupCrosshair(el){
   }, {capture:true, passive:true});
 }
 
+/* ---------- live chart: the last candle follows the live price ---------- */
+let cur = null, liveDrawTimer = null;
+function tfMinutes(tf){ return tf === "D" ? 0 : parseInt(tf, 10); }
+function liveCandle(sym, ltp, tsMs){
+  if(!cur || cur.sym !== sym || !ltp) return;
+  const d = cur.d, ist = Math.floor(tsMs / 1000) + 19800;     // IST clock written as UTC, like the data files
+  const day = ist - ist % 86400, m = tfMinutes(cur.tf);
+  let b;
+  if(m){
+    const open = day + 555 * 60, close = day + 930 * 60;           // 09:15 - 15:30
+    if(ist < open || ist >= close) return;
+    b = open + Math.floor((ist - open) / (m * 60)) * m * 60;
+  } else b = day;
+  const last = d.t[cur.n - 1];
+  if(b < last) return;
+  if(b === last){
+    const i = cur.n - 1;
+    d.h[i] = Math.max(d.h[i], ltp); d.l[i] = Math.min(d.l[i], ltp); d.c[i] = ltp;
+    cur.ohlc[i] = [d.o[i], ltp, d.l[i], d.h[i]];
+  } else {
+    d.t.push(b); d.o.push(ltp); d.h.push(ltp); d.l.push(ltp); d.c.push(ltp);
+    cur.ohlc.push([ltp, ltp, ltp, ltp]);
+    cur.x.splice(cur.n, 0, label(b, cur.tf));
+    cur.n += 1;
+  }
+  cur.live = ltp;
+  if(!liveDrawTimer) liveDrawTimer = setTimeout(liveRedraw, 400);
+}
+function liveRedraw(){
+  liveDrawTimer = null;
+  if(!cur || !chart) return;
+  chart.setOption({xAxis:{data:cur.x}, series:[{data:cur.ohlc,
+    markLine:{data:[{yAxis:cur.live}], label:{formatter:fmt(cur.live), color:"#2563eb"}}}]});
+  $("updated").innerHTML = `<span style="color:var(--green)">● Live</span> · zones ${index ? index.u : ""}`;
+}
+
+/* new scan published? reload data (checked every 2 minutes) */
+setInterval(async () => {
+  if(!index || document.hidden) return;
+  try {
+    const r = await fetch("data/index.json?v=" + Date.now(), {cache:"no-store"});
+    const j = await r.json();
+    if(j.u === index.u) return;
+    await loadIndex();
+    if(current && !crossOn) openStock(current.sym, current.tf);
+  } catch(e){}
+}, 120000);
+
 function draw(d, tf){
   if(!chart){ chart = echarts.init($("chart"), null, {renderer:"canvas"}); setupCrosshair($("chart")); }
   crossOff(); setHold(HOLD_MS);
@@ -509,6 +563,7 @@ function draw(d, tf){
                 {xAxis:idxOf(z.e), yAxis:z.t}]);
   });
   const startValue = Math.max(0, n - 80), endValue = x.length - 1;
+  cur = {sym: current && current.sym, tf, d, x, ohlc, n, PAD};
   const marks = (d.g || []).map(g => {
     const i = d.t.indexOf(g[0]); if(i < 0) return null;
     const buy = g[1] === "B", fb = g[2] === "f";
@@ -522,8 +577,8 @@ function draw(d, tf){
     animation:false,
     grid:{left:8, right:58, top:16, bottom:58},
     tooltip:{trigger:"axis", triggerOn:"none", axisPointer:{type:"cross"}, confine:true,
-      formatter: p => { const i = p[0].dataIndex; if(i >= n) return "";
-        return `${x[i]}<br>O ${fmt(d.o[i])}  H ${fmt(d.h[i])}<br>L ${fmt(d.l[i])}  C ${fmt(d.c[i])}`; }},
+      formatter: p => { const i = p[0].dataIndex; if(!cur || i >= cur.n) return "";
+        return `${cur.x[i]}<br>O ${fmt(d.o[i])}  H ${fmt(d.h[i])}<br>L ${fmt(d.l[i])}  C ${fmt(d.c[i])}`; }},
     xAxis:{type:"category", data:x, boundaryGap:true, axisLine:{lineStyle:{color:grid}},
       axisLabel:{color:txt, fontSize:10, hideOverlap:true}},
     yAxis:{scale:true, position:"right", splitLine:{lineStyle:{color:grid}},
@@ -560,7 +615,7 @@ function route(){
     $("back").classList.add("hidden"); $("refresh").classList.remove("hidden");
     $("star").classList.add("hidden");
     $("title").textContent = "Zone Scanner";
-    current = null;
+    current = null; cur = null;
     if(index) renderWatch();
     if(index) $("updated").textContent = "Updated " + index.u;
   }
