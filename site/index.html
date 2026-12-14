@@ -523,6 +523,10 @@ function liveCandle(sym, ltp, tsMs){
   cur.live = ltp;
   if(!liveDrawTimer) liveDrawTimer = setTimeout(liveRedraw, 400);
 }
+let histErr = "";
+function showHistErr(){
+  if(histErr) $("updated").innerHTML += ` · <span style="color:var(--red)">missing candles not loaded: ${histErr}</span>`;
+}
 /* fill candles missing since the last scan, straight from Angel One (same login as live prices) */
 const ANGEL_HEADERS = {"Content-Type":"application/json", "Accept":"application/json", "X-UserType":"USER",
   "X-SourceID":"WEB", "X-ClientLocalIP":"127.0.0.1", "X-ClientPublicIP":"127.0.0.1", "X-MACAddress":"00:00:00:00:00:00"};
@@ -537,6 +541,7 @@ async function fetchCandles(sym, interval, from, to, retry){
                          fromdate:angelTime(from), todate:angelTime(to)})});
   const j = await r.json();
   if(j.status && Array.isArray(j.data)) return j.data;
+  histErr = "Angel: " + (j.message || j.errorcode || "no data");
   if(!retry){                                   // token expired: log in again once
     try { lsSet("liveSess", {...await angelLogin(c), f:sess.f}); } catch(e){ return null; }
     return fetchCandles(sym, interval, from, to, true);
@@ -550,8 +555,11 @@ async function fillGap(sym, tf, d){
   if(now - lastT < (m || 1440) * 60) return false;              // nothing missing
   const interval = !m ? "ONE_DAY" : (m % 15 === 0 ? "FIFTEEN_MINUTE" : "FIVE_MINUTE");
   let rows;
-  try { rows = await fetchCandles(sym, interval, lastT, now); } catch(e){ return false; }
-  if(!rows || !rows.length) return false;
+  try { rows = await fetchCandles(sym, interval, lastT, now); }
+  catch(e){ histErr = (e instanceof TypeError) ? "blocked by the browser (" + e.message + ")" : e.message; showHistErr(); return false; }
+  if(!rows){ showHistErr(); return false; }
+  histErr = "";
+  if(!rows.length) return false;
   const out = [];
   for(const r of rows){
     const k = String(r[0]).match(/(\d+)-(\d+)-(\d+)T(\d+):(\d+)/); if(!k) continue;
@@ -576,6 +584,7 @@ function liveRedraw(){
   chart.setOption({xAxis:{data:cur.x}, series:[{data:cur.ohlc,
     markLine:{data:[{yAxis:cur.live}], label:{formatter:fmt(cur.live), color:"#2563eb"}}}]});
   $("updated").innerHTML = `<span style="color:var(--green)">● Live</span> · zones ${index ? index.u : ""}`;
+  showHistErr();
 }
 
 /* new scan published? reload data (checked every 2 minutes) */
