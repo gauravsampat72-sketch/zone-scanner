@@ -465,6 +465,10 @@ function crossOff(){
   crossOn = false;
   if(chart){ chart.dispatchAction({type:"hideTip"}); chart.dispatchAction({type:"updateAxisPointer", currTrigger:"leave"}); }
 }
+document.addEventListener("touchstart", e => {
+  if(crossOn && !$("chart").contains(e.target)) crossOff();
+}, {passive:true});
+
 function setupCrosshair(el){
   let timer = null, sx = 0, sy = 0, t0 = 0, moved = false, startedOn = false;
   const pos = t => { const r = el.getBoundingClientRect(); return [t.clientX - r.left, t.clientY - r.top]; };
@@ -539,7 +543,12 @@ setInterval(async () => {
 }, 120000);
 
 function draw(d, tf){
-  if(!chart){ chart = echarts.init($("chart"), null, {renderer:"canvas"}); setupCrosshair($("chart")); }
+  if(!chart){
+    chart = echarts.init($("chart"), null, {renderer:"canvas"}); setupCrosshair($("chart"));
+    // iPhone sometimes reports the wrong size right after full screen / rotation:
+    // resize the chart whenever its box really changes size
+    if(window.ResizeObserver) new ResizeObserver(() => chart && chart.resize()).observe($("chart"));
+  }
   crossOff(); setHold(HOLD_MS);
   if(!d){ chart.clear(); $("zonelist").innerHTML = '<div class="empty">No data for this timeframe.</div>'; return; }
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
@@ -636,7 +645,8 @@ function toggleFull(on){
   document.body.classList.toggle("full", full);
   $("fsbtn").textContent = full ? "✕" : "⛶";
   $("fsbtn").setAttribute("aria-label", full ? "Exit full screen" : "Full screen");
-  setTimeout(() => chart && chart.resize(), 50);
+  crossOff();
+  [50, 300, 800].forEach(ms => setTimeout(() => chart && chart.resize(), ms));
 }
 addEventListener("hashchange", () => { if(!location.hash.includes("/")) toggleFull(false); });
 addEventListener("orientationchange", () => setTimeout(() => chart && chart.resize(), 300));
