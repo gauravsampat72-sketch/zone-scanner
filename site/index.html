@@ -532,20 +532,28 @@ const ANGEL_HEADERS = {"Content-Type":"application/json", "Accept":"application/
   "X-SourceID":"WEB", "X-ClientLocalIP":"127.0.0.1", "X-ClientPublicIP":"127.0.0.1", "X-MACAddress":"00:00:00:00:00:00"};
 function angelTime(s){ const t = new Date(s * 1000), p = n => String(n).padStart(2, "0");
   return `${t.getUTCFullYear()}-${p(t.getUTCMonth()+1)}-${p(t.getUTCDate())} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())}`; }
-async function fetchCandles(sym, interval, from, to, retry){
+async function fetchCandles(sym, interval, from, to, retry = 0){
   const c = lsGet("liveCreds"), sess = lsGet("liveSess");
   if(!c || !sess || !sess.j) return null;
   const r = await fetch("https://apiconnect.angelone.in/rest/secure/angelbroking/historical/v1/getCandleData", {
     method:"POST", headers:{...ANGEL_HEADERS, "X-PrivateKey":c.k, "Authorization":"Bearer " + sess.j},
     body:JSON.stringify({exchange:"NSE", symboltoken:String(index.tok[sym]), interval,
                          fromdate:angelTime(from), todate:angelTime(to)})});
-  const j = await r.json();
-  if(j.status && Array.isArray(j.data)) return j.data;
-  histErr = "Angel: " + (j.message || j.errorcode || "no data");
-  if(!retry){                                   // token expired: log in again once
-    try { lsSet("liveSess", {...await angelLogin(c), f:sess.f}); } catch(e){ return null; }
-    return fetchCandles(sym, interval, from, to, true);
+  const text = await r.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch(e){}
+  if(j && j.status && Array.isArray(j.data)) return j.data;
+  if(retry < 4){
+    if(!j){                                      // plain-text refusal (e.g. "exceeding access rate"): wait, retry
+      await new Promise(ok => setTimeout(ok, 1500 * (retry + 1)));
+      return fetchCandles(sym, interval, from, to, retry + 1);
+    }
+    if(retry === 0){                             // token expired: log in again once
+      try { lsSet("liveSess", {...await angelLogin(c), f:sess.f}); } catch(e){ histErr = "login: " + e.message; return null; }
+      return fetchCandles(sym, interval, from, to, 1);
+    }
   }
+  histErr = "Angel: " + (j ? (j.message || j.errorcode || "no data") : text.slice(0, 80));
   return null;
 }
 async function fillGap(sym, tf, d){
