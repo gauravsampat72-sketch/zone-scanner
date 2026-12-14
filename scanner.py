@@ -47,7 +47,7 @@ TIMEFRAMES = {"15m": ("15", 15, 2), "25m": ("5", 25, 2), "60m": ("15", 60, 3),
               "75m": ("15", 75, 3), "125m": ("5", 125, 2)}
 INDICES = {}   # to add indices: {"NIFTY": "99926000", "BANKNIFTY": "99926009"}
 NEAR = 0.01                 # "near a zone" = within 1%
-RATE = 2.5                  # API requests per second (Angel limit: 3/s)
+RATE = 2.0                  # API requests per second (Angel limit: 3/s)
 BACKFILL_MAX_REQUESTS = int(os.environ.get("BACKFILL_MAX_REQUESTS", "1500"))
 BACKFILL_MINUTES = float(os.environ.get("BACKFILL_MINUTES", "24"))
 
@@ -101,6 +101,7 @@ def fno_stocks():
 _lock = threading.Lock()
 _next_slot = [0.0]
 request_count = [0]
+errors = []
 
 
 def _wait_slot():
@@ -123,6 +124,8 @@ def fetch(api, token, interval, start, end):
         except Exception:
             time.sleep(2 + attempt * 3)
             continue
+        if not (res and res.get("status")) and len(errors) < 5:
+            errors.append(str((res or {}).get("message") or (res or {}).get("errorcode") or res)[:120])
         if res and res.get("status"):
             rows = res.get("data") or []
             if not rows:
@@ -163,15 +166,30 @@ def merge(old, new, keep_days, now):
 
 
 def update_stock(api, name, token, now, today, meta, refresh_daily):
-    """Add the newest candles to this stock's stores. Returns the number of failed calls."""
+    """Add the newest candles to this stock's stores. Returns the number of failed calls.
+    Normally one request per stock: new 5-minute candles, from which the 15-minute
+    store is also built (15-minute data is fetched only when the 15 store lags behind)."""
     failed = 0
-    for src, (interval, chunk, keep) in SOURCES.items():
-        df = load_store(name, src)
-        start = now - timedelta(days=chunk) if df.empty else max(df.index[-1] - timedelta(days=2),
-                                                                    now - timedelta(days=chunk))
-        new, ok = fetch(api, token, interval, start, now)
-        failed += not ok
-        save_store(name, src, merge(df, new, keep, now))
+    interval5, chunk5, keep5 = SOURCES["5"]
+    df5 = load_store(name, "5")
+    start5 = now - timedelta(days=chunk5) if df5.empty else max(df5.index[-1] - timedelta(days=2),
+                                                                 now - timedelta(days=chunk5))
+    new5, ok5 = fetch(api, token, interval5, start5, now)
+    failed += not ok5
+    save_store(name, "5", merge(df5, new5, keep5, now))
+
+    interval15, chunk15, keep15 = SOURCES["15"]
+    df15 = load_store(name, "15")
+    if ok5 and not new5.empty and not df15.empty and df15.index[-1] >= start5 - timedelta(days=1):
+        new15 = resample_intraday(new5, 15, now)
+        new15 = new15[new15.index >= start5 + timedelta(minutes=15)]   # first bucket may be partial
+    else:
+        start15 = now - timedelta(days=chunk15) if df15.empty else max(df15.index[-1] - timedelta(days=2),
+                                                                       now - timedelta(days=chunk15))
+        new15, ok15 = fetch(api, token, interval15, start15, now)
+        failed += not ok15
+    save_store(name, "15", merge(df15, new15, keep15, now))
+
     if refresh_daily:
         new, ok = fetch(api, token, "ONE_DAY", now - timedelta(days=DAILY_DAYS), now)
         failed += not ok
@@ -302,7 +320,10 @@ def main():
                               stocks.items()))
     if refresh_daily:
         meta["daily_date"] = today
-    print(f"updated {len(stocks)} stocks, {request_count[0]} requests, {failed} failed calls")
+    print(f"updated {len(stocks)} stocks, {request_count[0]} requests, {failed} failed calls "
+          f"in {time.monotonic() - t0:.0f}s")
+    if errors:
+        print("sample API errors:", errors)
 
     # 2) older history (manual runs and weekends only, to stay inside Angel One's hourly limit)
     if do_backfill:
@@ -368,7 +389,7 @@ def main():
     st["sent"] = sorted(sent)
     with open(STATE_FILE, "w") as f:
         json.dump(st, f)
-    print(f"{len(lines)} new signals")
+    print(f"{len(lines)} new signals; total {time.monotonic() - t0:.0f}s")
 
     with open(meta_path, "w") as f:
         json.dump(meta, f)
