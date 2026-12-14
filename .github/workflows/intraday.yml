@@ -70,6 +70,8 @@ jobs:
         with:
           path: site/data
           key: site-data-${{ github.run_id }}
+      - name: Use the newest app files (in case the app changed during this scan)
+        run: git fetch -q --depth=1 origin main && git checkout origin/main -- site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
