@@ -17,7 +17,8 @@ from datetime import datetime
 
 import websocket
 
-from scanner import IST, fno_stocks, login
+from alerts import Alerts
+from scanner import IST, app_url, fno_stocks, login
 
 URL = "wss://smartapisocket.angelone.in/smart-stream"
 OUT = "live_candles.json"
@@ -29,6 +30,8 @@ lock = threading.Lock()
 candles = {}                               # token -> {bucket_iso: [o, h, l, c]}
 first_tick = {}                            # token -> iso time of the first tick seen
 stats = {"ticks": 0, "connects": 0, "since": None}
+names = {}                                 # token -> stock name
+alerts = None
 
 
 def now_ist():
@@ -55,6 +58,8 @@ def on_tick(buf):
     b = bucket_of(ts)
     if not b:
         return
+    if alerts is not None:
+        alerts.on_price(names.get(token, ""), ltp)
     with lock:
         stats["ticks"] += 1
         first_tick.setdefault(token, ts.isoformat(timespec="seconds"))
@@ -117,8 +122,12 @@ def main():
     stocks = fno_stocks()
     with open(STOCKS_FILE, "w") as f:
         json.dump(stocks, f)
-    names = {str(t): n for n, t in stocks.items()}
+    global alerts
+    names.update({str(t): n for n, t in stocks.items()})
     tokens = list(names)
+    alerts = Alerts(stocks, now_ist, app_url())
+    threading.Thread(target=alerts.run, args=(stop_at,), daemon=True).start()
+    print(f"touch alerts for: {', '.join(alerts.watch) or '(no watchlist yet)'}", flush=True)
     api = login()
 
     def writer():

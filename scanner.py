@@ -67,6 +67,20 @@ def app_url():
     return f"https://{owner.lower()}.github.io/{name}/"
 
 
+_bot_name = [None]
+
+
+def bot_username():
+    """The Telegram bot's @username (for the app's 'send watchlist' button)."""
+    if _bot_name[0] is None:
+        try:
+            r = requests.get(f"https://api.telegram.org/bot{env('TG_BOT_TOKEN')}/getMe", timeout=20).json()
+            _bot_name[0] = (r.get("result") or {}).get("username", "")
+        except Exception:
+            _bot_name[0] = ""
+    return _bot_name[0]
+
+
 def telegram(text):
     token, chat = env("TG_BOT_TOKEN"), env("TG_CHAT_ID")
     for i in range(0, len(text), 3900):
@@ -412,7 +426,7 @@ def main():
     if lines:
         telegram(f"Zone signals {now:%d-%b %H:%M}\n\n" + "\n\n".join(lines))
     with open(os.path.join(SITE_DATA, "index.json"), "w") as f:
-        json.dump({"u": now.strftime("%d-%b-%Y %H:%M"), "stocks": list(stocks), "tok": stocks,
+        json.dump({"u": now.strftime("%d-%b-%Y %H:%M"), "stocks": list(stocks), "tok": stocks, "bot": bot_username(),
                    "signals": st["signals"][::-1], "sum": summary}, f, separators=(",", ":"))
     st["sent"] = sorted(sent)
     with open(STATE_FILE, "w") as f:

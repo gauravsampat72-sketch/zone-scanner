@@ -105,7 +105,9 @@
     </div>
     <div id="watch">
       <div class="livebar"><span id="livestat"><span class="ldot"></span>Live prices off</span>
-        <button class="icon-btn" id="liveset" onclick="showLiveSetup(true)">⚙ Live</button></div>
+        <span><button class="icon-btn" id="tgsync" onclick="sendWatchToTelegram()">🔔 Alerts</button>
+        <button class="icon-btn" id="liveset" onclick="showLiveSetup(true)">⚙ Live</button></span></div>
+      <div id="tgmsg" class="sub hidden" style="margin:0 2px 8px"></div>
       <div id="livesetup" class="list hidden" style="padding:12px 14px;margin-bottom:10px">
         <div class="name" style="margin-bottom:6px">Live prices from Angel One</div>
         <div class="sub" style="margin-bottom:10px">Saved only on this iPhone, never on the website. Use the same details as your GitHub secrets.</div>
@@ -197,6 +199,19 @@ const lsGet = k => { try { return JSON.parse(localStorage.getItem(k) || "null");
 const lsSet = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch(e){} };
 
 function liveStatus(text, cls){ $("livestat").innerHTML = `<span class="ldot ${cls||""}"></span>${text}`; }
+
+/* instant zone-touch alerts: tell the scanner's Telegram bot which stocks to watch */
+async function sendWatchToTelegram(){
+  const text = "setwatch " + (watch.length ? watch.join(" ") : "");
+  const bot = index && index.bot;
+  const box = $("tgmsg"); box.classList.remove("hidden");
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch(e){}
+  box.innerHTML = (copied ? "Message copied. " : "") +
+    `In Telegram, ${copied ? "paste and " : ""}send this to your scanner bot:<br><b style="user-select:all">${text}</b>` +
+    "<br>Touch alerts then come for these stocks within seconds of price entering a fresh zone (market hours).";
+  if(bot) location.href = `https://t.me/${bot}?text=${encodeURIComponent(text)}`;
+}
 
 function showLiveSetup(on){
   $("livesetup").classList.toggle("hidden", !on);
