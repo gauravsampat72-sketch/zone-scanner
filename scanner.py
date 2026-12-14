@@ -340,13 +340,21 @@ def main():
     lines, summary = [], {}
     for name in stocks:
         src = {s: load_store(name, s) for s in SOURCES}
-        frames = {}
+        frames, forming = {}, {}
         for tf, (s, minutes, years) in TIMEFRAMES.items():
             df = resample_intraday(src[s], minutes, now)
             frames[tf] = df[df.index >= now - timedelta(days=365 * years)]
+            # the candle still forming right now (from 5-minute data), shown on the chart only
+            part = resample_intraday(src["5"], minutes, now + timedelta(days=1))
+            part = part[part.index <= now]
+            if not part.empty and (frames[tf].empty or part.index[-1] > frames[tf].index[-1]):
+                forming[tf] = part.iloc[[-1]]
         d = load_store(name, "D")
-        if market_closed and not src["5"].empty:
-            d = pd.concat([d, today_candle(src["5"], today)])
+        tc = today_candle(src["5"], today) if not src["5"].empty else pd.DataFrame(columns=COLS)
+        if market_closed and not tc.empty:
+            d = pd.concat([d, tc])
+        elif not tc.empty:
+            forming["D"] = tc
         frames["D"] = d
 
         folder = os.path.join(SITE_DATA, name)
@@ -355,9 +363,10 @@ def main():
         for tf, df in frames.items():
             if df is None or df.empty:
                 continue
-            signals, zones, events, ended = analyze_full(df)
+            signals, zones, events, ended = analyze_full(df)        # completed candles only
+            shown = pd.concat([df, forming[tf]]) if tf in forming else df
             with open(os.path.join(folder, f"{tf}.json"), "w") as f:
-                json.dump(chart_file(df, zones, events, ended), f, separators=(",", ":"))
+                json.dump(chart_file(shown, zones, events, ended), f, separators=(",", ":"))
             px = float(df["close"].iloc[-1])
             last_px = px if tf == "15m" or last_px is None else last_px
             status += zone_status(px, zones, tf)
