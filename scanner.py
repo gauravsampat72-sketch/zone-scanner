@@ -315,9 +315,18 @@ def main():
     stocks = fno_stocks()
 
     # 1) newest candles for every stock (3 parallel workers, shared rate limit)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        failed = sum(pool.map(lambda kv: update_stock(api, kv[0], kv[1], now, today, meta, refresh_daily),
-                              stocks.items()))
+    # Angel answers slowly, so several requests wait at once; RATE still caps requests per second
+    done = [0]
+
+    def one(kv):
+        f = update_stock(api, kv[0], kv[1], now, today, meta, refresh_daily)
+        done[0] += 1
+        if done[0] % 50 == 0:
+            print(f"  {done[0]} stocks updated, {request_count[0]} requests, {time.monotonic() - t0:.0f}s", flush=True)
+        return f
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        failed = sum(pool.map(one, stocks.items()))
     if refresh_daily:
         meta["daily_date"] = today
     print(f"updated {len(stocks)} stocks, {request_count[0]} requests, {failed} failed calls "
@@ -334,6 +343,7 @@ def main():
         if left:
             print("Run the workflow again to continue filling history.")
 
+    t_out = time.monotonic()
     # 3) zones, signals and chart files
     os.makedirs(SITE_DATA, exist_ok=True)
     url = app_url()
@@ -398,7 +408,7 @@ def main():
     st["sent"] = sorted(sent)
     with open(STATE_FILE, "w") as f:
         json.dump(st, f)
-    print(f"{len(lines)} new signals; total {time.monotonic() - t0:.0f}s")
+    print(f"{len(lines)} new signals; charts took {time.monotonic() - t_out:.0f}s, total {time.monotonic() - t0:.0f}s")
 
     with open(meta_path, "w") as f:
         json.dump(meta, f)
