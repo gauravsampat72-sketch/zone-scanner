@@ -121,7 +121,9 @@ def fetch(api, token, interval, start, end):
         _wait_slot()
         try:
             res = api.getCandleData(params)
-        except Exception:
+        except Exception as e:
+            if len(errors) < 5:
+                errors.append(f"{type(e).__name__}: {str(e)[:120]}")
             time.sleep(2 + attempt * 3)
             continue
         if not (res and res.get("status")) and len(errors) < 5:
