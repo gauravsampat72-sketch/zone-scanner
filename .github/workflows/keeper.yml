@@ -1,0 +1,38 @@
+name: Keeper
+
+# Waits (in steps of under 6 hours, GitHub's limit for one run) until a given time,
+# then starts the morning live session. Started by the live session after the close.
+on:
+  workflow_dispatch:
+    inputs:
+      at:
+        description: "Start time for live part 1 (unix seconds)"
+        required: true
+
+permissions:
+  actions: write
+
+concurrency:
+  group: keeper
+  cancel-in-progress: true
+
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          AT: ${{ inputs.at }}
+        run: |
+          now=$(date +%s); left=$(( AT - now ))
+          echo "start time: $(TZ=Asia/Kolkata date -d @$AT) IST, $(( left / 60 )) min from now"
+          if [ "$left" -gt 19800 ]; then
+            sleep 19800
+            gh workflow run keeper.yml --ref main -f at="$AT" -R "${{ github.repository }}"
+            echo "handed over to the next keeper"
+          else
+            [ "$left" -gt 0 ] && sleep "$left"
+            gh workflow run live.yml --ref main -f part=1 -R "${{ github.repository }}"
+            echo "live session part 1 started"
+          fi

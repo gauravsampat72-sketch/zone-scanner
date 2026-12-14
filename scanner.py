@@ -82,6 +82,9 @@ def login():
     if not res or not res.get("status"):
         telegram(f"Zone scanner: Angel One login failed - {res}")
         sys.exit("Login failed")
+    data = res.get("data") or {}
+    api.feed = data.get("feedToken") or (api.getfeedToken() if hasattr(api, "getfeedToken") else "")
+    api.jwt = data.get("jwtToken", "")
     return api
 
 
@@ -163,7 +166,10 @@ def load_store(name, src):
 
 
 def save_store(name, src, df):
-    df.to_pickle(store_path(name, src))
+    path = store_path(name, src)
+    tmp = path + ".tmp.gz"
+    df.to_pickle(tmp)
+    os.replace(tmp, path)      # never leave a half-written file for a reader
 
 
 def merge(old, new, keep_days, now):
@@ -303,6 +309,58 @@ def zone_status(px, zones, tf):
     return out
 
 
+LIVE_FILE = "live_candles.json"
+STOCKS_FILE = "stocks.json"
+
+
+def load_live():
+    try:
+        with open(LIVE_FILE) as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    out = {}
+    for name, rows in data.get("c", {}).items():
+        if rows:
+            df = pd.DataFrame([r[1:] for r in rows], columns=["open", "high", "low", "close"],
+                              index=pd.to_datetime([r[0] for r in rows]))
+            df["volume"] = 0.0
+            out[name] = df
+    print(f"live candles: {len(out)} stocks, {data.get('ticks', 0)} ticks, written {data.get('written')}")
+    return out
+
+
+def merge_live(hist, live):
+    """5-minute history + live candles. Where both have a candle: open from history,
+    high/low combined, close from live (it is the newest)."""
+    if live is None or live.empty:
+        return hist
+    if hist.empty:
+        return live
+    common = live.index.intersection(hist.index)
+    out = pd.concat([hist, live[~live.index.isin(common)]]).sort_index()
+    if len(common):
+        out.loc[common, "high"] = pd.concat([hist.loc[common, "high"], live.loc[common, "high"]], axis=1).max(axis=1)
+        out.loc[common, "low"] = pd.concat([hist.loc[common, "low"], live.loc[common, "low"]], axis=1).min(axis=1)
+        out.loc[common, "close"] = live.loc[common, "close"]
+    return out
+
+
+def apply_live(src, live5, now):
+    """Put today's live candles into the 5- and 15-minute data used for the charts."""
+    if live5 is None or live5.empty:
+        return src
+    src = dict(src)
+    src["5"] = merge_live(src["5"], live5)
+    day_start = live5.index.min().normalize() + timedelta(minutes=9 * 60 + 15)
+    der = resample_intraday(src["5"][src["5"].index >= day_start], 15, now + timedelta(days=1))
+    der = der[der.index <= now]
+    if not der.empty:
+        h15 = src["15"]
+        src["15"] = pd.concat([h15[h15.index < der.index.min()], der])
+    return src
+
+
 def main():
     now = datetime.now(IST).replace(tzinfo=None)
     today = now.strftime("%Y-%m-%d")
@@ -324,10 +382,55 @@ def main():
     meta.setdefault("complete", {})
     refresh_daily = meta.get("daily_date") != today
 
+    mode = os.environ.get("SCAN_MODE", "full")   # full | history | build
+    live = {}
+    if mode == "build":                           # no Angel calls: stored history + live candles
+        stocks = json.load(open(STOCKS_FILE)) if os.path.exists(STOCKS_FILE) else fno_stocks()
+        live = load_live()
+    else:
+        stocks = fetch_and_store(mode, now, today, meta, do_backfill, t0)
+        if mode == "history":
+            with open(meta_path, "w") as f:
+                json.dump(meta, f)
+            return
+    save_merged = os.environ.get("SAVE_STORE") == "1"
+
+    t_out = time.monotonic()
+    # 3) zones, signals and chart files
+    os.makedirs(SITE_DATA, exist_ok=True)
+    url = app_url()
+    lines, summary = [], {}
+    for name in stocks:
+        src = {s: load_store(name, s) for s in SOURCES}
+        if name in live:
+            src = apply_live(src, live[name], now)
+            if save_merged:
+                for s_ in SOURCES:
+                    save_store(name, s_, src[s_])
+        output_stock(name, src, now, today, market_closed, sent, st, lines, summary, url)
+
+    if lines:
+        telegram(f"Zone signals {now:%d-%b %H:%M}\n\n" + "\n\n".join(lines))
+    with open(os.path.join(SITE_DATA, "index.json"), "w") as f:
+        json.dump({"u": now.strftime("%d-%b-%Y %H:%M"), "stocks": list(stocks), "tok": stocks,
+                   "signals": st["signals"][::-1], "sum": summary}, f, separators=(",", ":"))
+    st["sent"] = sorted(sent)
+    with open(STATE_FILE, "w") as f:
+        json.dump(st, f)
+    print(f"{len(lines)} new signals; charts took {time.monotonic() - t_out:.0f}s, total {time.monotonic() - t0:.0f}s")
+
+    with open(meta_path, "w") as f:
+        json.dump(meta, f)
+
+
+def fetch_and_store(mode, now, today, meta, do_backfill, t0):
     api = login()
     stocks = fno_stocks()
+    with open(STOCKS_FILE, "w") as f:
+        json.dump(stocks, f)
+    refresh_daily = meta.get("daily_date") != today
 
-    # 1) newest candles for every stock (3 parallel workers, shared rate limit)
+    # 1) newest candles for every stock
     # Angel answers slowly, so several requests wait at once; RATE still caps requests per second
     done = [0]
 
@@ -349,7 +452,7 @@ def main():
         print("sample API errors:", errors)
 
     # 2) older history (manual runs and weekends only, to stay inside Angel One's hourly limit)
-    if do_backfill:
+    if do_backfill and mode == "full":
         before = request_count[0]
         backfill(api, stocks, now, meta, t0 + BACKFILL_MINUTES * 60)
         left = sum(1 for n in stocks for s in SOURCES if not meta["complete"].get(f"{n}|{s}"))
@@ -357,75 +460,60 @@ def main():
         if left:
             print("Run the workflow again to continue filling history.")
 
-    t_out = time.monotonic()
-    # 3) zones, signals and chart files
-    os.makedirs(SITE_DATA, exist_ok=True)
-    url = app_url()
-    lines, summary = [], {}
-    for name in stocks:
-        src = {s: load_store(name, s) for s in SOURCES}
-        frames, forming = {}, {}
-        for tf, (s, minutes, years) in TIMEFRAMES.items():
-            df = resample_intraday(src[s], minutes, now)
-            frames[tf] = df[df.index >= now - timedelta(days=365 * years)]
-            # the candle still forming right now (from 5-minute data), shown on the chart only
-            part = resample_intraday(src["5"], minutes, now + timedelta(days=1))
-            part = part[part.index <= now]
-            if not part.empty and (frames[tf].empty or part.index[-1] > frames[tf].index[-1]):
-                forming[tf] = part.iloc[[-1]]
-        d = load_store(name, "D")
-        tc = today_candle(src["5"], today) if not src["5"].empty else pd.DataFrame(columns=COLS)
-        if market_closed and not tc.empty:
-            d = pd.concat([d, tc])
-        elif not tc.empty:
-            forming["D"] = tc
-        frames["D"] = d
+    return stocks
 
-        folder = os.path.join(SITE_DATA, name)
-        os.makedirs(folder, exist_ok=True)
-        status, last_px = [], None
-        for tf, df in frames.items():
-            if df is None or df.empty:
+
+def output_stock(name, src, now, today, market_closed, sent, st, lines, summary, url):
+    """Zones, signals and chart files for one stock."""
+    frames, forming = {}, {}
+    for tf, (s, minutes, years) in TIMEFRAMES.items():
+        df = resample_intraday(src[s], minutes, now)
+        frames[tf] = df[df.index >= now - timedelta(days=365 * years)]
+        # the candle still forming right now (from 5-minute data), shown on the chart only
+        part = resample_intraday(src["5"], minutes, now + timedelta(days=1))
+        part = part[part.index <= now]
+        if not part.empty and (frames[tf].empty or part.index[-1] > frames[tf].index[-1]):
+            forming[tf] = part.iloc[[-1]]
+    d = load_store(name, "D")
+    tc = today_candle(src["5"], today) if not src["5"].empty else pd.DataFrame(columns=COLS)
+    if market_closed and not tc.empty:
+        d = pd.concat([d, tc])
+    elif not tc.empty:
+        forming["D"] = tc
+    frames["D"] = d
+
+    folder = os.path.join(SITE_DATA, name)
+    os.makedirs(folder, exist_ok=True)
+    status, last_px = [], None
+    for tf, df in frames.items():
+        if df is None or df.empty:
+            continue
+        signals, zones, events, ended = analyze_full(df)        # completed candles only
+        shown = pd.concat([df, forming[tf]]) if tf in forming else df
+        with open(os.path.join(folder, f"{tf}.json"), "w") as f:
+            json.dump(chart_file(shown, zones, events, ended), f, separators=(",", ":"))
+        px = float(df["close"].iloc[-1])
+        last_px = px if tf == "15m" or last_px is None else last_px
+        status += zone_status(px, zones, tf)
+        if tf == "D" and not market_closed:
+            continue  # daily signals only on a completed day
+        for s in signals:
+            key = f"{name}|{tf}|{s['side']}|{s['type']}|{s['bottom']:.2f}|{s['top']:.2f}|{s['time']}"
+            if key in sent:
                 continue
-            signals, zones, events, ended = analyze_full(df)        # completed candles only
-            shown = pd.concat([df, forming[tf]]) if tf in forming else df
-            with open(os.path.join(folder, f"{tf}.json"), "w") as f:
-                json.dump(chart_file(shown, zones, events, ended), f, separators=(",", ":"))
-            px = float(df["close"].iloc[-1])
-            last_px = px if tf == "15m" or last_px is None else last_px
-            status += zone_status(px, zones, tf)
-            if tf == "D" and not market_closed:
-                continue  # daily signals only on a completed day
-            for s in signals:
-                key = f"{name}|{tf}|{s['side']}|{s['type']}|{s['bottom']:.2f}|{s['top']:.2f}|{s['time']}"
-                if key in sent:
-                    continue
-                sent.add(key)
-                buy = s["side"] == "B"
-                why = ("false breakout " + ("below demand" if buy else "above supply")
-                       if s["type"] == "fb" else "first touch of fresh " + s["kind"])
-                lines.append(f"{'🟢 BUY' if buy else '🔴 SELL'} {name} {tf}: {why} "
-                             f"{s['bottom']:.2f}-{s['top']:.2f}\nclose {s['close']:.2f} | SL beyond {s['stop']:.2f}"
-                             + (f"\n{url}#{quote(name)}/{tf}" if url else ""))
-                st["signals"].append({"s": name, "tf": tf, "k": s["kind"][0], "y": s["type"][0],
-                                      "b": round(float(s["bottom"]), 2), "t": round(float(s["top"]), 2),
-                                      "sl": round(s["stop"], 2),
-                                      "c": round(s["close"], 2), "at": now.strftime("%H:%M")})
-        status.sort(key=lambda x: x[2] != "in")
-        summary[name] = {"p": round(last_px, 2) if last_px is not None else None, "z": status[:6]}
-
-    if lines:
-        telegram(f"Zone signals {now:%d-%b %H:%M}\n\n" + "\n\n".join(lines))
-    with open(os.path.join(SITE_DATA, "index.json"), "w") as f:
-        json.dump({"u": now.strftime("%d-%b-%Y %H:%M"), "stocks": list(stocks), "tok": stocks,
-                   "signals": st["signals"][::-1], "sum": summary}, f, separators=(",", ":"))
-    st["sent"] = sorted(sent)
-    with open(STATE_FILE, "w") as f:
-        json.dump(st, f)
-    print(f"{len(lines)} new signals; charts took {time.monotonic() - t_out:.0f}s, total {time.monotonic() - t0:.0f}s")
-
-    with open(meta_path, "w") as f:
-        json.dump(meta, f)
+            sent.add(key)
+            buy = s["side"] == "B"
+            why = ("false breakout " + ("below demand" if buy else "above supply")
+                   if s["type"] == "fb" else "first touch of fresh " + s["kind"])
+            lines.append(f"{'🟢 BUY' if buy else '🔴 SELL'} {name} {tf}: {why} "
+                         f"{s['bottom']:.2f}-{s['top']:.2f}\nclose {s['close']:.2f} | SL beyond {s['stop']:.2f}"
+                         + (f"\n{url}#{quote(name)}/{tf}" if url else ""))
+            st["signals"].append({"s": name, "tf": tf, "k": s["kind"][0], "y": s["type"][0],
+                                  "b": round(float(s["bottom"]), 2), "t": round(float(s["top"]), 2),
+                                  "sl": round(s["stop"], 2),
+                                  "c": round(s["close"], 2), "at": now.strftime("%H:%M")})
+    status.sort(key=lambda x: x[2] != "in")
+    summary[name] = {"p": round(last_px, 2) if last_px is not None else None, "z": status[:6]}
 
 
 if __name__ == "__main__":
