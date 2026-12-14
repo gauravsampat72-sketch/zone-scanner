@@ -47,7 +47,7 @@ TIMEFRAMES = {"15m": ("15", 15, 2), "25m": ("5", 25, 2), "60m": ("15", 60, 3),
               "75m": ("15", 75, 3), "125m": ("5", 125, 2)}
 INDICES = {}   # to add indices: {"NIFTY": "99926000", "BANKNIFTY": "99926009"}
 NEAR = 0.01                 # "near a zone" = within 1%
-RATE = 2.0                  # API requests per second (Angel limit: 3/s)
+RATE = 1.6                  # API requests per second (Angel limit: 3/s)
 BACKFILL_MAX_REQUESTS = int(os.environ.get("BACKFILL_MAX_REQUESTS", "1500"))
 BACKFILL_MINUTES = float(os.environ.get("BACKFILL_MINUTES", "24"))
 
@@ -101,6 +101,7 @@ def fno_stocks():
 _lock = threading.Lock()
 _next_slot = [0.0]
 request_count = [0]
+rate_pauses = [0]
 errors = []
 
 
@@ -113,18 +114,28 @@ def _wait_slot():
     time.sleep(max(0.0, slot - time.monotonic()))
 
 
+def _pause_all(seconds):
+    """Push the shared request clock forward so no thread sends anything for a while."""
+    with _lock:
+        _next_slot[0] = max(_next_slot[0], time.monotonic() + seconds)
+    rate_pauses[0] += 1
+
+
 def fetch(api, token, interval, start, end):
     """Candles between start and end. Returns (DataFrame, ok). ok=False means the call failed."""
     params = {"exchange": "NSE", "symboltoken": token, "interval": interval,
               "fromdate": start.strftime("%Y-%m-%d %H:%M"), "todate": end.strftime("%Y-%m-%d %H:%M")}
-    for attempt in range(4):
+    for attempt in range(5):
         _wait_slot()
         try:
             res = api.getCandleData(params)
         except Exception as e:
             if len(errors) < 5:
                 errors.append(f"{type(e).__name__}: {str(e)[:120]}")
-            time.sleep(2 + attempt * 3)
+            if "access rate" in str(e):
+                _pause_all(3 + attempt * 2)      # Angel says too fast: everyone waits, then retry
+            else:
+                time.sleep(2 + attempt * 3)
             continue
         if not (res and res.get("status")) and len(errors) < 5:
             errors.append(str((res or {}).get("message") or (res or {}).get("errorcode") or res)[:120])
@@ -331,7 +342,8 @@ def main():
         failed = sum(pool.map(one, stocks.items()))
     if refresh_daily:
         meta["daily_date"] = today
-    print(f"updated {len(stocks)} stocks, {request_count[0]} requests, {failed} failed calls "
+    print(f"updated {len(stocks)} stocks, {request_count[0]} requests, {failed} failed calls, "
+          f"{rate_pauses[0]} rate pauses "
           f"in {time.monotonic() - t0:.0f}s")
     if errors:
         print("sample API errors:", errors)
