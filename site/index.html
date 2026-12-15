@@ -18,7 +18,7 @@
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body { margin:0; font:15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
          background:var(--bg); color:var(--text); padding-bottom:env(safe-area-inset-bottom); }
-  header { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line);
+  header { position:sticky; top:0; z-index:30; background:var(--card); border-bottom:1px solid var(--line);
            padding:calc(10px + env(safe-area-inset-top)) 14px 10px; display:flex; align-items:center; gap:10px; }
   header h1 { font-size:18px; margin:0; flex:1; }
   header small { color:var(--muted); font-size:12px; }
@@ -740,7 +740,7 @@ function liveCandle(sym, ltp, tsMs){
 }
 let histErr = "";
 function showHistErr(){
-  if(histErr) $("updated").innerHTML += ` · <span style="color:var(--red)">missing candles not loaded: ${histErr}</span>`;
+  if(histErr) $("updated").innerHTML += ` · <span class="sub">latest candles fill in at the next 15-min update</span>`;
 }
 /* fill candles missing since the last scan, straight from Angel One (same login as live prices) */
 const ANGEL_HEADERS = {"Content-Type":"application/json", "Accept":"application/json", "X-UserType":"USER",
@@ -773,6 +773,7 @@ async function fetchCandles(sym, interval, from, to, retry = 0){
 }
 async function fillGap(sym, tf, d){
   if(!lsGet("liveCreds") || !index || !index.tok || !index.tok[sym] || !d || !d.t.length) return false;
+  histErr = "";
   const m = tfMinutes(tf), lastT = d.t[d.t.length - 1];
   const now = Math.floor(Date.now() / 1000) + 19800;            // IST clock written as UTC
   if(now - lastT < (m || 1440) * 60) return false;              // nothing missing
