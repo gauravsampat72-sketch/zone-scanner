@@ -84,7 +84,8 @@
   body.full #chart { height:100%; min-height:0; }
   .tabs .tabbtn { font-size:14px; padding:9px 0; }
   .bookbox { display:flex; gap:6px; margin-top:6px; align-items:center; }
-  .bookbox input { flex:1; min-width:0; padding:7px 9px; border:1px solid var(--line); border-radius:8px; font-size:15px; background:var(--card); color:var(--text); }
+  .bookbox.hidden { display:none; }
+  .bookbox input { flex:1; min-width:0; width:0; padding:7px 9px; border:1px solid var(--line); border-radius:8px; font-size:15px; background:var(--card); color:var(--text); }
   .ledday { margin:14px 2px 6px; font-size:13px; font-weight:700; color:var(--muted); display:flex; justify-content:space-between; }
   .sumgrid { display:grid; grid-template-columns:1fr 1fr; gap:8px 14px; }
   .sumgrid b { font-size:17px; font-variant-numeric:tabular-nums; }
@@ -371,21 +372,24 @@ function renderTrades(){
   box.innerHTML = "";
   syms.forEach(sym => {
     const t = trades[sym], row = document.createElement("div"); row.className = "row";
+    row.style.flexWrap = "wrap";
     row.innerHTML = `<span class="grow"><div class="name"><span class="pill ${t.side === "BUY" ? "d" : "s"}">${t.side}</span> ${sym}</div>
       <div class="sub">${t.entry ? (t.side === "BUY" ? "Buy " : "Sell ") + fmt(t.entry) +
         (t.expPct ? ` ${t.side === "BUY" ? "+" : "−"} ${t.expPct}% = <b>${fmt(effEntry(t))}</b>` : "") + " · " : ""}SL ${fmt(t.sl)}${t.tgt ? " · TGT " + fmt(t.tgt) : ""}</div>
       <div class="sub">${t.qty ? "Qty " + t.qty : "Qty –"}${t.expPct ? " · Exp " + t.expPct + "% each side" : ""}</div>
-      <div class="sub" data-tr="${sym}"></div>
-      <div class="bookbox" data-bk="${sym}">
-        <input id="bk-${sym}" placeholder="Booked price" inputmode="decimal">
-        <button class="icon-btn" onclick="bookTrade('${sym}')">Book</button></div></span>
-      <div class="bookbox hidden" id="md-${sym}">
-        <input id="msl-${sym}" placeholder="New SL" inputmode="decimal" value="${t.sl}">
-        <input id="mtg-${sym}" placeholder="New target" inputmode="decimal" value="${t.tgt ?? ""}">
-        <button class="icon-btn" onclick="saveModify('${sym}')">Save</button></div></span>
+      <div class="sub" data-tr="${sym}"></div></span>
       <span class="lv"><div class="ltp" data-tl="${sym}"></div>
-      <button class="icon-btn" style="margin-top:4px" onclick="$('md-${sym}').classList.toggle('hidden')">Modify</button>
-      <button class="icon-btn" style="margin-top:4px" onclick="removeTrade('${sym}')">Remove</button></span>`;
+        <button class="icon-btn" style="margin-top:4px" onclick="$('md-${sym}').classList.toggle('hidden')">Modify</button>
+        <button class="icon-btn" style="margin-top:4px" onclick="removeTrade('${sym}')">Remove</button></span>
+      <div style="flex-basis:100%;min-width:0">
+        <div class="bookbox hidden" id="md-${sym}">
+          <input id="msl-${sym}" placeholder="New SL" inputmode="decimal" value="${t.sl}">
+          <input id="mtg-${sym}" placeholder="New target" inputmode="decimal" value="${t.tgt ?? ""}">
+          <button class="icon-btn" onclick="saveModify('${sym}')">Save</button></div>
+        <div class="bookbox" data-bk="${sym}">
+          <input id="bk-${sym}" placeholder="Booked price" inputmode="decimal">
+          <button class="icon-btn" onclick="bookTrade('${sym}')">Book</button></div>
+      </div>`;
     box.appendChild(row);
     paintTrade(sym);
   });
