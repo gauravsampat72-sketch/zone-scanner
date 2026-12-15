@@ -241,6 +241,11 @@ function liveStatus(text, cls){ $("livestat").innerHTML = `<span class="ldot ${c
 
 /* ---------- trades: SL / target alerts from the live feed (via the Telegram bot) ---------- */
 let trades = lsGet("trades") || {}, tSideVal = "BUY";
+// trades saved by the earlier version kept expense as ₹; small values were meant as %
+Object.values(trades).forEach(t => {
+  if(t.expPct == null && t.exp != null){ t.expPct = t.exp < 5 ? t.exp : 0; delete t.exp; }
+});
+try { localStorage.setItem("trades", JSON.stringify(trades)); } catch(e){}
 function tSide(v){ tSideVal = v; $("t-buy").classList.toggle("on", v === "BUY"); $("t-sell").classList.toggle("on", v === "SELL"); }
 async function sendToBot(text, box){
   let copied = false;
