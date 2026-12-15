@@ -268,6 +268,19 @@ function saveTrade(){
   sendToBot(`trade ${sym} ${tSideVal} ${entry > 0 ? entry : ""} SL ${sl}${tgt > 0 ? " TGT " + tgt : ""}`.replace(/\s+/g, " "), msg);
   ["t-sym","t-entry","t-sl","t-tgt","t-qty"].forEach(id => $(id).value = "");
 }
+function saveModify(sym){
+  const t = trades[sym]; if(!t) return;
+  const sl = parseFloat($("msl-" + sym).value), tgt = parseFloat($("mtg-" + sym).value), msg = $("t-msg");
+  if(!(sl > 0)){ msg.textContent = "Enter the new stop loss."; return; }
+  // a stop trailed past the entry is allowed; it only has to stay on the right side of the target
+  if(tgt > 0 && ((t.side === "BUY" && sl >= tgt) || (t.side === "SELL" && sl <= tgt))){
+    msg.textContent = `For a ${t.side} the stop loss must be ${t.side === "BUY" ? "below" : "above"} the target.`; return; }
+  t.sl = sl; t.tgt = tgt > 0 ? tgt : null;
+  lsSet("trades", trades); renderTrades();
+  msg.scrollIntoView({behavior:"smooth", block:"center"});
+  sendToBot(`trade ${sym} ${t.side} ${t.entry ?? ""} SL ${sl}${t.tgt ? " TGT " + t.tgt : ""}`.replace(/\s+/g, " "), msg);
+}
+
 let ledger = lsGet("ledger") || [];
 /* expense is added to what you pay and taken off what you receive:
    BUY  trade: entry cost = entry × (1 + e),  exit received = exit × (1 − e)
@@ -366,7 +379,12 @@ function renderTrades(){
       <div class="bookbox" data-bk="${sym}">
         <input id="bk-${sym}" placeholder="Booked price" inputmode="decimal">
         <button class="icon-btn" onclick="bookTrade('${sym}')">Book</button></div></span>
+      <div class="bookbox hidden" id="md-${sym}">
+        <input id="msl-${sym}" placeholder="New SL" inputmode="decimal" value="${t.sl}">
+        <input id="mtg-${sym}" placeholder="New target" inputmode="decimal" value="${t.tgt ?? ""}">
+        <button class="icon-btn" onclick="saveModify('${sym}')">Save</button></div></span>
       <span class="lv"><div class="ltp" data-tl="${sym}"></div>
+      <button class="icon-btn" style="margin-top:4px" onclick="$('md-${sym}').classList.toggle('hidden')">Modify</button>
       <button class="icon-btn" style="margin-top:4px" onclick="removeTrade('${sym}')">Remove</button></span>`;
     box.appendChild(row);
     paintTrade(sym);

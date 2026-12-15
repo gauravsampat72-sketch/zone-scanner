@@ -140,12 +140,16 @@ class Alerts:
         if "SL" not in nums:
             return "Please include the stop loss: ... SL <price>"
         side, sl, tgt, entry = args[1], nums["SL"], nums.get("TGT"), nums.get("ENTRY")
-        if entry is not None and ((side == "BUY" and sl >= entry) or (side == "SELL" and sl <= entry)):
-            return f"Check the SL: for a {side} the stop must be {'below' if side == 'BUY' else 'above'} the entry."
+        tgt_ = nums.get("TGT")
+        if tgt_ is not None and ((side == "BUY" and sl >= tgt_) or (side == "SELL" and sl <= tgt_)):
+            return f"Check the SL: for a {side} the stop must be {'below' if side == 'BUY' else 'above'} the target."
+        if entry is not None and tgt_ is None and ((side == "BUY" and sl >= entry) or (side == "SELL" and sl <= entry)):
+            pass                                    # trailed stop past the entry: allowed
+        modified = args[0] in self.trades and self.trades[args[0]].get("status") == "open"
         self.trades[args[0]] = {"side": side, "entry": entry, "sl": sl, "tgt": tgt, "status": "open",
                                 "at": self.now().strftime("%d-%b %H:%M")}
         self._save_trades()
-        return ("Trade saved: " + self._trade_line(args[0], self.trades[args[0]]) +
+        return (("Trade updated: " if modified else "Trade saved: ") + self._trade_line(args[0], self.trades[args[0]]) +
                 "\nYou'll get a message when SL" + (" or target" if tgt else "") + " is hit.")
 
     def _trade_line(self, name, t):
