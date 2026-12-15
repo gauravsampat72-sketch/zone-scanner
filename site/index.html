@@ -376,9 +376,16 @@ async function loadIndex(){
     index = await getJSON("data/index.json");
     index.tokSym = {}; for(const k in (index.tok || {})) index.tokSym[String(index.tok[k])] = k;
     $("updated").textContent = "Updated " + index.u;
+    try { localStorage.setItem("tok", JSON.stringify(index.tok || {})); } catch(e){}
   } catch(e){
-    $("updated").textContent = "No data yet: run the scanner once";
+    $("updated").textContent = "Scan data not available right now — live prices still work";
     $("signals").innerHTML = '<div class="empty">No data yet.</div>';
+    index = {u:"", stocks:[], tok:{}, sum:{}, signals:[], tokSym:{}};
+    try {                                      // keep live prices working: tokens from the last good load
+      const t = JSON.parse(localStorage.getItem("tok") || "{}");
+      index.tok = t; for(const k in t) index.tokSym[String(t[k])] = k;
+    } catch(err){}
+    renderWatch();
     return;
   }
   renderSignals(); renderSearch(); renderWatch();

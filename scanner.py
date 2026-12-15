@@ -531,4 +531,17 @@ def output_stock(name, src, now, today, market_closed, sent, st, lines, summary,
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        import traceback
+        err = traceback.format_exc()
+        print(err, flush=True)
+        try:
+            os.makedirs(SITE_DATA, exist_ok=True)
+            with open(os.path.join(SITE_DATA, "last_error.txt"), "w") as f:
+                f.write(f"{datetime.now(IST):%d-%b %H:%M:%S} mode={os.environ.get('SCAN_MODE', 'full')}\n{err}")
+            telegram(f"Zone scanner error ({os.environ.get('SCAN_MODE', 'full')}):\n{err[-900:]}")
+        except Exception:
+            pass
+        raise
