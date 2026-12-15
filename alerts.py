@@ -22,6 +22,7 @@ from urllib.parse import quote
 import requests
 
 WATCH_FILE = "watch.json"
+TRADES_FILE = "trades.json"
 SITE_DATA = os.path.join("site", "data")
 TFS = ["15m", "25m", "60m", "75m", "125m", "D"]
 
@@ -41,6 +42,11 @@ class Alerts:
         w = self._read_watch()
         self.watch = [s for s in w.get("stocks", []) if s in stocks]
         self.offset = w.get("offset", 0)
+        try:
+            with open(TRADES_FILE) as f:
+                self.trades = json.load(f)        # stock -> {side, entry, sl, tgt, status, at}
+        except Exception:
+            self.trades = {}
 
     # ---------- watchlist ----------
     def _read_watch(self):
@@ -55,9 +61,14 @@ class Alerts:
             json.dump({"stocks": self.watch, "offset": self.offset}, f)
         threading.Thread(target=self._commit, daemon=True).start()
 
+    def _save_trades(self):
+        with open(TRADES_FILE, "w") as f:
+            json.dump(self.trades, f, indent=1)
+        threading.Thread(target=self._commit, daemon=True).start()
+
     def _commit(self):
         try:
-            for cmd in (["git", "add", WATCH_FILE],
+            for cmd in (["git", "add", WATCH_FILE, TRADES_FILE],
                         ["git", "-c", "user.name=zone-scanner", "-c", "user.email=zone-scanner@users.noreply.github.com",
                          "commit", "-q", "-m", "update watchlist"]):
                 subprocess.run(cmd, check=False, capture_output=True, timeout=60)
@@ -96,12 +107,82 @@ class Alerts:
             if unknown:
                 msg += "\nNot F&O stocks / not found: " + ", ".join(unknown)
             return msg
+        if cmd == "trade":
+            return self._trade_cmd(args)
+        if cmd in ("close", "exit"):
+            closed = [a for a in args if a in self.trades]
+            for a in closed:
+                del self.trades[a]
+            self._save_trades()
+            return ("Removed: " + ", ".join(closed)) if closed else "No open trade for: " + " ".join(args)
+        if cmd == "trades":
+            return self._trades_text()
         if cmd == "setwatch":                      # replace the whole list (sent by the app)
             self.watch = [a for a in args if a in self.stocks]
             self._save_watch()
             self.reload_zones(force=True)
             return "Watchlist updated. Touch alerts for: " + (", ".join(self.watch) if self.watch else "(none)")
         return None
+
+    def _trade_cmd(self, args):
+        """trade STOCK BUY|SELL <entry> SL <price> [TGT <price>]"""
+        if len(args) < 2 or args[0] not in self.stocks or args[1] not in ("BUY", "SELL"):
+            return "Format: trade STOCK BUY|SELL <entry> SL <price> TGT <price>"
+        nums, key, vals = {}, "ENTRY", args[2:]
+        for v in vals:
+            if v in ("SL", "STOP", "TGT", "TARGET", "ENTRY", "@"):
+                key = {"STOP": "SL", "TARGET": "TGT", "@": "ENTRY"}.get(v, v)
+                continue
+            try:
+                nums[key] = float(v)
+            except ValueError:
+                pass
+        if "SL" not in nums:
+            return "Please include the stop loss: ... SL <price>"
+        side, sl, tgt, entry = args[1], nums["SL"], nums.get("TGT"), nums.get("ENTRY")
+        if entry is not None and ((side == "BUY" and sl >= entry) or (side == "SELL" and sl <= entry)):
+            return f"Check the SL: for a {side} the stop must be {'below' if side == 'BUY' else 'above'} the entry."
+        self.trades[args[0]] = {"side": side, "entry": entry, "sl": sl, "tgt": tgt, "status": "open",
+                                "at": self.now().strftime("%d-%b %H:%M")}
+        self._save_trades()
+        return ("Trade saved: " + self._trade_line(args[0], self.trades[args[0]]) +
+                "\nYou'll get a message when SL" + (" or target" if tgt else "") + " is hit.")
+
+    def _trade_line(self, name, t):
+        e = f" @ {t['entry']:,.2f}" if t.get("entry") else ""
+        g = f", TGT {t['tgt']:,.2f}" if t.get("tgt") else ""
+        st = "" if t.get("status") == "open" else f" [{t['status'].upper()}]"
+        return f"{name} {t['side']}{e}, SL {t['sl']:,.2f}{g}{st}"
+
+    def _trades_text(self):
+        if not self.trades:
+            return "No trades saved."
+        return "Trades:\n" + "\n".join(self._trade_line(n, t) for n, t in self.trades.items())
+
+    def check_trade(self, name, ltp):
+        t = self.trades.get(name)
+        if not t or t.get("status") != "open":
+            return
+        buy = t["side"] == "BUY"
+        hit = None
+        if (buy and ltp <= t["sl"]) or (not buy and ltp >= t["sl"]):
+            hit = "sl"
+        elif t.get("tgt") and ((buy and ltp >= t["tgt"]) or (not buy and ltp <= t["tgt"])):
+            hit = "target"
+        if not hit:
+            return
+        with self.lock:
+            if t.get("status") != "open":
+                return
+            t["status"] = hit
+            t["hit_at"] = self.now().strftime("%d-%b %H:%M:%S")
+            t["hit_price"] = ltp
+        pts = (ltp - t["entry"]) * (1 if buy else -1) if t.get("entry") else None
+        res = f" · {pts:+,.2f} pts" if pts is not None else ""
+        head = "🛑 STOP LOSS HIT" if hit == "sl" else "🎯 TARGET HIT"
+        self.out.put(f"{head}: {name} {t['side']}\nprice {ltp:,.2f} at {self.now():%H:%M:%S}"
+                     f" (SL {t['sl']:,.2f}{', TGT ' + format(t['tgt'], ',.2f') if t.get('tgt') else ''}){res}")
+        self._save_trades()
 
     def poll_telegram(self):
         """Read new messages to the bot (only from the owner's chat)."""
@@ -152,6 +233,8 @@ class Alerts:
             self.data_stamp = stamp
 
     def on_price(self, name, ltp):
+        if name in self.trades:
+            self.check_trade(name, ltp)
         zl = self.zones.get(name)
         if not zl:
             return

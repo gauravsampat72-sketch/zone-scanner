@@ -102,6 +102,7 @@
     <div class="tabs">
       <button class="tabbtn" id="tab-watch" onclick="setTab('watch')">Watchlist <span class="count" id="n-watch"></span></button>
       <button class="tabbtn" id="tab-signals" onclick="setTab('signals')">Signals <span class="count" id="n-signals"></span></button>
+      <button class="tabbtn" id="tab-trades" onclick="setTab('trades')">Trades <span class="count" id="n-trades"></span></button>
     </div>
     <div id="watch">
       <div class="livebar"><span id="livestat"><span class="ldot"></span>Live prices off</span>
@@ -125,6 +126,25 @@
       <div id="watchlist" class="list"><div class="empty">Open a stock and tap ☆ to add it here.</div></div>
     </div>
     <div id="signals" class="list hidden"><div class="empty">Loading…</div></div>
+    <div id="trades" class="hidden">
+      <div class="list" style="padding:12px 14px;margin-bottom:10px">
+        <div class="name" style="margin-bottom:8px">Add a trade</div>
+        <input class="search lin" id="t-sym" list="t-syms" placeholder="Stock (e.g. BAJAJFINSV)" autocapitalize="characters" autocomplete="off">
+        <datalist id="t-syms"></datalist>
+        <div style="display:flex;gap:8px;margin-bottom:8px">
+          <button class="tabbtn tside on" id="t-buy" onclick="tSide('BUY')" style="border:1px solid var(--line)">Buy</button>
+          <button class="tabbtn tside" id="t-sell" onclick="tSide('SELL')" style="border:1px solid var(--line)">Sell</button>
+        </div>
+        <div style="display:flex;gap:8px">
+          <input class="search lin" id="t-entry" placeholder="Entry" inputmode="decimal">
+          <input class="search lin" id="t-sl" placeholder="Stop loss" inputmode="decimal">
+          <input class="search lin" id="t-tgt" placeholder="Target" inputmode="decimal">
+        </div>
+        <button class="tabbtn on" style="width:100%;margin-top:4px" onclick="saveTrade()">Save &amp; send to Telegram alerts</button>
+        <div class="sub" id="t-msg" style="margin-top:8px"></div>
+      </div>
+      <div id="tradelist" class="list"><div class="empty">No trades yet.</div></div>
+    </div>
     <p class="note">BUY/SELL marks a first touch of a fresh zone, or a false breakout (FB): a wick beyond the zone that closes back inside. They are chart conditions to review, not trade instructions.</p>
   </section>
 
@@ -166,7 +186,7 @@ try { tab = localStorage.getItem("tab") || "watch"; } catch(e){}
 function setTab(t){
   tab = t;
   try { localStorage.setItem("tab", t); } catch(e){}
-  ["watch","signals"].forEach(k => {
+  ["watch","signals","trades"].forEach(k => {
     $(k).classList.toggle("hidden", k !== t);
     $("tab-" + k).classList.toggle("on", k === t);
   });
@@ -199,6 +219,61 @@ const lsGet = k => { try { return JSON.parse(localStorage.getItem(k) || "null");
 const lsSet = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch(e){} };
 
 function liveStatus(text, cls){ $("livestat").innerHTML = `<span class="ldot ${cls||""}"></span>${text}`; }
+
+/* ---------- trades: SL / target alerts from the live feed (via the Telegram bot) ---------- */
+let trades = lsGet("trades") || {}, tSideVal = "BUY";
+function tSide(v){ tSideVal = v; $("t-buy").classList.toggle("on", v === "BUY"); $("t-sell").classList.toggle("on", v === "SELL"); }
+async function sendToBot(text, box){
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch(e){}
+  box.innerHTML = (copied ? "Message copied. " : "") + `In Telegram, ${copied ? "paste and " : ""}send this to your scanner bot:<br><b style="user-select:all">${text}</b>`;
+  if(index && index.bot) location.href = `https://t.me/${index.bot}?text=${encodeURIComponent(text)}`;
+}
+function saveTrade(){
+  const sym = $("t-sym").value.trim().toUpperCase(), entry = parseFloat($("t-entry").value),
+        sl = parseFloat($("t-sl").value), tgt = parseFloat($("t-tgt").value), msg = $("t-msg");
+  if(!sym || (index && index.stocks.length && !index.stocks.includes(sym))){ msg.textContent = "Pick a stock from the list."; return; }
+  if(!(sl > 0)){ msg.textContent = "Enter the stop loss."; return; }
+  if(entry > 0 && ((tSideVal === "BUY" && sl >= entry) || (tSideVal === "SELL" && sl <= entry))){
+    msg.textContent = `For a ${tSideVal} the stop loss must be ${tSideVal === "BUY" ? "below" : "above"} the entry.`; return; }
+  trades[sym] = {side:tSideVal, entry: entry > 0 ? entry : null, sl, tgt: tgt > 0 ? tgt : null, at: new Date().toLocaleString()};
+  lsSet("trades", trades); renderTrades(); liveSubscribe();
+  sendToBot(`trade ${sym} ${tSideVal} ${entry > 0 ? entry : ""} SL ${sl}${tgt > 0 ? " TGT " + tgt : ""}`.replace(/\s+/g, " "), msg);
+  ["t-sym","t-entry","t-sl","t-tgt"].forEach(id => $(id).value = "");
+}
+function removeTrade(sym){
+  delete trades[sym]; lsSet("trades", trades); renderTrades();
+  sendToBot(`close ${sym}`, $("t-msg"));
+}
+function renderTrades(){
+  const box = $("tradelist"), syms = Object.keys(trades);
+  $("n-trades").textContent = syms.length ? `(${syms.length})` : "";
+  if(index && index.stocks) $("t-syms").innerHTML = index.stocks.map(s => `<option value="${s}">`).join("");
+  if(!syms.length){ box.innerHTML = '<div class="empty">No trades yet.</div>'; return; }
+  box.innerHTML = "";
+  syms.forEach(sym => {
+    const t = trades[sym], row = document.createElement("div"); row.className = "row";
+    row.innerHTML = `<span class="grow"><div class="name"><span class="pill ${t.side === "BUY" ? "d" : "s"}">${t.side}</span> ${sym}</div>
+      <div class="sub">${t.entry ? "Entry " + fmt(t.entry) + " · " : ""}SL ${fmt(t.sl)}${t.tgt ? " · TGT " + fmt(t.tgt) : ""}</div>
+      <div class="sub" data-tr="${sym}"></div></span>
+      <span class="lv"><div class="ltp" data-tl="${sym}"></div>
+      <button class="icon-btn" style="margin-top:4px" onclick="removeTrade('${sym}')">Remove</button></span>`;
+    box.appendChild(row);
+    paintTrade(sym);
+  });
+}
+function paintTrade(sym){
+  const t = trades[sym], tok = index && index.tok ? String(index.tok[sym]) : null, d = tok && LIVE.data[tok];
+  const lt = document.querySelector(`[data-tl="${CSS.escape(sym)}"]`), info = document.querySelector(`[data-tr="${CSS.escape(sym)}"]`);
+  if(!t || !d || !lt) return;
+  const buy = t.side === "BUY", pnl = t.entry ? (d.ltp - t.entry) * (buy ? 1 : -1) : null;
+  lt.textContent = fmt(d.ltp); lt.className = "ltp " + (pnl === null ? "" : pnl >= 0 ? "up" : "dn");
+  const toSl = Math.abs(d.ltp - t.sl), toT = t.tgt ? Math.abs(t.tgt - d.ltp) : null;
+  const hitSl = buy ? d.ltp <= t.sl : d.ltp >= t.sl, hitT = t.tgt && (buy ? d.ltp >= t.tgt : d.ltp <= t.tgt);
+  info.innerHTML = (pnl !== null ? `<span class="${pnl >= 0 ? "up" : "dn"}">${pnl >= 0 ? "+" : ""}${fmt(pnl)} pts</span> · ` : "") +
+    (hitSl ? '<b class="dn">SL hit</b>' : hitT ? '<b class="up">Target hit</b>'
+           : `${fmt(toSl)} to SL${toT !== null ? " · " + fmt(toT) + " to target" : ""}`);
+}
 
 /* instant zone-touch alerts: tell the scanner's Telegram bot which stocks to watch */
 async function sendWatchToTelegram(){
@@ -303,7 +378,7 @@ async function liveStart(forceLogin, report){
 function liveSubscribe(){
   const ws = LIVE.ws;
   if(!ws || ws.readyState !== 1 || !index || !index.tok) return;
-  const syms = current ? watch.concat([current.sym]) : watch;
+  const syms = watch.concat(Object.keys(trades), current ? [current.sym] : []);
   const want = syms.map(s => index.tok[s]).filter(Boolean).map(String);
   const add = want.filter(t => !LIVE.subs.has(t));
   if(add.length){
@@ -333,6 +408,7 @@ function parseTick(buf){
   const sym = index && index.tokSym ? index.tokSym[tok] : null;
   if(sym){
     paintLive(sym);
+    if(trades[sym]) paintTrade(sym);
     let ts = Date.now(); try { const e = Number(dv.getBigInt64(35, true)); if(e > 1e12) ts = e; } catch(err){}
     liveCandle(sym, d.ltp, ts);
   }
@@ -385,10 +461,10 @@ async function loadIndex(){
       const t = JSON.parse(localStorage.getItem("tok") || "{}");
       index.tok = t; for(const k in t) index.tokSym[String(t[k])] = k;
     } catch(err){}
-    renderWatch();
+    renderWatch(); renderTrades();
     return;
   }
-  renderSignals(); renderSearch(); renderWatch();
+  renderSignals(); renderSearch(); renderWatch(); renderTrades();
 }
 
 function renderSignals(){
