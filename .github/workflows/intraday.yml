@@ -19,7 +19,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.c.outputs.go }}
+    steps:
+      - id: c
+        name: Skip automatic runs during market hours (the live session handles those)
+        run: |
+          t=$(TZ=Asia/Kolkata date +%H%M); d=$(TZ=Asia/Kolkata date +%u)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$d" -le 5 ] && [ "$t" -ge 0850 ] && [ "$t" -lt 1555 ]; then
+            echo "go=false" >> "$GITHUB_OUTPUT"; echo "market hours - skipped"
+          else echo "go=true" >> "$GITHUB_OUTPUT"; fi
   scan:
+    needs: check
+    if: needs.check.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:
