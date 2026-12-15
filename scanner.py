@@ -349,7 +349,7 @@ def merge_live(hist, live):
     high/low combined, close from live (it is the newest)."""
     if live is None or live.empty:
         return hist
-    if hist.empty:
+    if hist.empty or not isinstance(hist.index, pd.DatetimeIndex):
         return live
     common = live.index.intersection(hist.index)
     out = pd.concat([hist, live[~live.index.isin(common)]]).sort_index()
@@ -371,7 +371,10 @@ def apply_live(src, live5, now):
     der = der[der.index <= now]
     if not der.empty:
         h15 = src["15"]
-        src["15"] = pd.concat([h15[h15.index < der.index.min()], der])
+        if h15.empty or not isinstance(h15.index, pd.DatetimeIndex):
+            src["15"] = der
+        else:
+            src["15"] = pd.concat([h15[h15.index < der.index.min()], der])
     return src
 
 
@@ -414,14 +417,20 @@ def main():
     os.makedirs(SITE_DATA, exist_ok=True)
     url = app_url()
     lines, summary = [], {}
+    problems = []
     for name in stocks:
-        src = {s: load_store(name, s) for s in SOURCES}
-        if name in live:
-            src = apply_live(src, live[name], now)
-            if save_merged:
-                for s_ in SOURCES:
-                    save_store(name, s_, src[s_])
-        output_stock(name, src, now, today, market_closed, sent, st, lines, summary, url)
+        try:                                  # one bad stock must never stop the others
+            src = {s: load_store(name, s) for s in SOURCES}
+            if name in live:
+                src = apply_live(src, live[name], now)
+                if save_merged:
+                    for s_ in SOURCES:
+                        save_store(name, s_, src[s_])
+            output_stock(name, src, now, today, market_closed, sent, st, lines, summary, url)
+        except Exception as e:
+            problems.append(f"{name}: {type(e).__name__}: {e}")
+    if problems:
+        print(f"{len(problems)} stocks skipped:", "; ".join(problems[:5]), flush=True)
 
     if lines:
         telegram(f"Zone signals {now:%d-%b %H:%M}\n\n" + "\n\n".join(lines))
