@@ -1,1 +1,10 @@
-{}
+{
+ "BAJAJFINSV": {
+  "side": "BUY",
+  "entry": 1886.0,
+  "sl": 1870.0,
+  "tgt": 1960.0,
+  "status": "open",
+  "at": "15-Dec 12:30"
+ }
+}
