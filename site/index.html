@@ -149,7 +149,7 @@
         </div>
         <div style="display:flex;gap:8px">
           <input class="search lin" id="t-qty" placeholder="Qty" inputmode="numeric">
-          <input class="search lin" id="t-exp" placeholder="Expense % of turnover" inputmode="decimal">
+          <input class="search lin" id="t-exp" placeholder="Expense % per side" inputmode="decimal">
         </div>
         <button class="tabbtn on" style="width:100%;margin-top:4px" onclick="saveTrade()">Save &amp; send to Telegram alerts</button>
         <div class="sub" id="t-msg" style="margin-top:8px"></div>
@@ -264,6 +264,13 @@ function saveTrade(){
   ["t-sym","t-entry","t-sl","t-tgt","t-qty"].forEach(id => $(id).value = "");
 }
 let ledger = lsGet("ledger") || [];
+/* expense is added to what you pay and taken off what you receive:
+   BUY  trade: entry cost = entry × (1 + e),  exit received = exit × (1 − e)
+   SELL trade: entry received = entry × (1 − e), exit cost = exit × (1 + e) */
+const ePct = t => (t.expPct || 0) / 100;
+const effEntry = t => t.entry * (t.side === "BUY" ? 1 + ePct(t) : 1 - ePct(t));
+const effExit = (t, p) => p * (t.side === "BUY" ? 1 - ePct(t) : 1 + ePct(t));
+const netPts = (t, p) => (effExit(t, p) - effEntry(t)) * (t.side === "BUY" ? 1 : -1);
 function bookTrade(sym){
   const t = trades[sym], price = parseFloat(($("bk-" + sym) || {}).value);
   if(!t) return;
@@ -271,20 +278,21 @@ function bookTrade(sym){
   if(!t.entry){ $("t-msg").textContent = `${sym} has no entry price, so P&L can't be worked out. Remove it and add it again with the entry.`; return; }
   const dir = t.side === "BUY" ? 1 : -1, qty = t.qty || 1;
   const gross = (price - t.entry) * dir * qty;
-  // expense = % of turnover (entry value + exit value); older trades may carry a fixed ₹ amount
-  const exp = t.expPct != null ? +((t.entry + price) * qty * t.expPct / 100).toFixed(2) : (t.exp || 0);
+  const inEff = effEntry(t), outEff = effExit(t, price);
+  const net = (outEff - inEff) * dir * qty;
+  const exp = +(gross - net).toFixed(2) + (t.expPct == null ? (t.exp || 0) : 0);
   const tok = index && index.tok ? String(index.tok[sym]) : null, d = tok && LIVE.data[tok];
   const reason = d ? ((t.side === "BUY" ? d.ltp <= t.sl : d.ltp >= t.sl) ? "SL" :
                       (t.tgt && (t.side === "BUY" ? d.ltp >= t.tgt : d.ltp <= t.tgt)) ? "Target" : "Manual") : "Manual";
   const now = new Date();
   ledger.push({date: now.toISOString().slice(0, 10), time: now.toTimeString().slice(0, 5), sym, side: t.side,
-               qty: t.qty || null, entry: t.entry, exit: price, gross: +gross.toFixed(2), exp, expPct: t.expPct ?? null,
-               net: +(gross - exp).toFixed(2),
+               qty: t.qty || null, entry: t.entry, exit: price, effEntry: +inEff.toFixed(2), effExit: +outEff.toFixed(2),
+               gross: +gross.toFixed(2), exp, expPct: t.expPct ?? null, net: +(gross - exp).toFixed(2),
                reason, opened: t.at});
   lsSet("ledger", ledger);
   delete trades[sym]; lsSet("trades", trades);
   renderTrades(); renderLedger();
-  $("t-msg").innerHTML = `Booked ${sym}: net <b class="${gross - exp >= 0 ? "up" : "dn"}">₹${fmt(gross - exp)}</b> – added to the Ledger.`;
+  $("t-msg").innerHTML = `Booked ${sym}: ${t.side === "BUY" ? "bought" : "sold"} at ${fmt(inEff)}, ${t.side === "BUY" ? "sold" : "bought back"} at ${fmt(outEff)} (after expense) → net <b class="${gross - exp >= 0 ? "up" : "dn"}">${inr(gross - exp)}</b>. Added to the Ledger.`;
   if(reason === "Manual") sendToBot(`close ${sym}`, $("t-msg"));     // stop the SL/target alert
 }
 function inr(v){ return (v < 0 ? "-₹" : "₹") + Math.abs(v).toLocaleString("en-IN", {maximumFractionDigits: 2}); }
@@ -312,7 +320,8 @@ function renderLedger(){
       rows.reverse().map(([x, i]) => `<div class="row"><span class="grow">
         <div class="name"><span class="pill ${x.side === "BUY" ? "d" : "s"}">${x.side}</span> ${x.sym}
           <span class="sub">· ${x.reason} · ${x.time}</span></div>
-        <div class="sub">${x.qty ? x.qty + " × " : ""}${fmt(x.entry)} → ${fmt(x.exit)} · gross ${inr(x.gross)} · exp ${inr(x.exp)}${x.expPct != null ? " (" + x.expPct + "%)" : ""}</div></span>
+        <div class="sub">${x.qty ? x.qty + " × " : ""}${x.side === "BUY" ? "Buy" : "Sell"} ${fmt(x.effEntry ?? x.entry)} → ${x.side === "BUY" ? "Sell" : "Buy"} ${fmt(x.effExit ?? x.exit)}${x.expPct ? " (incl. " + x.expPct + "% exp)" : ""}</div>
+        <div class="sub">price ${fmt(x.entry)} → ${fmt(x.exit)} · gross ${inr(x.gross)} · exp ${inr(x.exp)}</div></span>
         <span class="lv"><div class="ltp ${cls(x.net)}">${inr(x.net)}</div>
         <button class="icon-btn" style="margin-top:4px" onclick="delLedger(${i}, this)">Delete</button></span></div>`).join("") + "</div>";
   }).join("");
@@ -322,8 +331,9 @@ function delLedger(i, btn){
   ledger.splice(i, 1); lsSet("ledger", ledger); renderLedger();
 }
 function exportLedger(){
-  const head = "date,time,stock,side,qty,entry,exit,gross,expense_pct,expense,net,reason";
-  const rows = ledger.map(x => [x.date, x.time, x.sym, x.side, x.qty || "", x.entry, x.exit, x.gross, x.expPct ?? "", x.exp, x.net, x.reason].join(","));
+  const head = "date,time,stock,side,qty,entry,exit,entry_with_exp,exit_with_exp,gross,expense_pct,expense,net,reason";
+  const rows = ledger.map(x => [x.date, x.time, x.sym, x.side, x.qty || "", x.entry, x.exit, x.effEntry ?? "", x.effExit ?? "",
+                                x.gross, x.expPct ?? "", x.exp, x.net, x.reason].join(","));
   const blob = new Blob([[head].concat(rows).join("\n")], {type:"text/csv"});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = `zone-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
@@ -344,8 +354,9 @@ function renderTrades(){
   syms.forEach(sym => {
     const t = trades[sym], row = document.createElement("div"); row.className = "row";
     row.innerHTML = `<span class="grow"><div class="name"><span class="pill ${t.side === "BUY" ? "d" : "s"}">${t.side}</span> ${sym}</div>
-      <div class="sub">${t.entry ? "Entry " + fmt(t.entry) + " · " : ""}SL ${fmt(t.sl)}${t.tgt ? " · TGT " + fmt(t.tgt) : ""}</div>
-      <div class="sub">${t.qty ? "Qty " + t.qty : "Qty –"}${t.expPct ? " · Exp " + t.expPct + "%" : t.exp ? " · Exp ₹" + fmt(t.exp) : ""}</div>
+      <div class="sub">${t.entry ? (t.side === "BUY" ? "Buy " : "Sell ") + fmt(t.entry) +
+        (t.expPct ? ` ${t.side === "BUY" ? "+" : "−"} ${t.expPct}% = <b>${fmt(effEntry(t))}</b>` : "") + " · " : ""}SL ${fmt(t.sl)}${t.tgt ? " · TGT " + fmt(t.tgt) : ""}</div>
+      <div class="sub">${t.qty ? "Qty " + t.qty : "Qty –"}${t.expPct ? " · Exp " + t.expPct + "% each side" : ""}</div>
       <div class="sub" data-tr="${sym}"></div>
       <div class="bookbox" data-bk="${sym}">
         <input id="bk-${sym}" placeholder="Booked price" inputmode="decimal">
@@ -360,7 +371,7 @@ function paintTrade(sym){
   const t = trades[sym], tok = index && index.tok ? String(index.tok[sym]) : null, d = tok && LIVE.data[tok];
   const lt = document.querySelector(`[data-tl="${CSS.escape(sym)}"]`), info = document.querySelector(`[data-tr="${CSS.escape(sym)}"]`);
   if(!t || !d || !lt) return;
-  const buy = t.side === "BUY", pnl = t.entry ? (d.ltp - t.entry) * (buy ? 1 : -1) : null;
+  const buy = t.side === "BUY", pnl = t.entry ? netPts(t, d.ltp) : null;
   lt.textContent = fmt(d.ltp); lt.className = "ltp " + (pnl === null ? "" : pnl >= 0 ? "up" : "dn");
   const toSl = Math.abs(d.ltp - t.sl), toT = t.tgt ? Math.abs(t.tgt - d.ltp) : null;
   const hitSl = buy ? d.ltp <= t.sl : d.ltp >= t.sl, hitT = t.tgt && (buy ? d.ltp >= t.tgt : d.ltp <= t.tgt);
@@ -370,7 +381,8 @@ function paintTrade(sym){
     bk.insertAdjacentHTML("beforebegin", `<div style="margin-top:6px"><b class="${hitSl ? "dn" : "up"}">${hitSl ? "SL hit" : "Target hit"} – enter your booked price:</b></div>`);
     const inp = $("bk-" + sym); if(inp && !inp.value) inp.value = hitSl ? t.sl : t.tgt;
   }
-  info.innerHTML = (pnl !== null ? `<span class="${pnl >= 0 ? "up" : "dn"}">${pnl >= 0 ? "+" : ""}${fmt(pnl)} pts</span> · ` : "") +
+  const rs = pnl !== null && t.qty ? ` (${inr(pnl * t.qty)})` : "";
+  info.innerHTML = (pnl !== null ? `<span class="${pnl >= 0 ? "up" : "dn"}">${pnl >= 0 ? "+" : ""}${fmt(pnl)} pts${rs} after exp</span> · ` : "") +
     (hitSl ? '<b class="dn">SL hit</b>' : hitT ? '<b class="up">Target hit</b>'
            : `${fmt(toSl)} to SL${toT !== null ? " · " + fmt(toT) + " to target" : ""}`);
 }
