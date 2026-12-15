@@ -82,6 +82,12 @@
   body.full #chartwrap .tfbar { margin:0 0 6px; }
   body.full .chartbox { flex:1; min-height:0; }
   body.full #chart { height:100%; min-height:0; }
+  .tabs .tabbtn { font-size:14px; padding:9px 0; }
+  .bookbox { display:flex; gap:6px; margin-top:6px; align-items:center; }
+  .bookbox input { flex:1; min-width:0; padding:7px 9px; border:1px solid var(--line); border-radius:8px; font-size:15px; background:var(--card); color:var(--text); }
+  .ledday { margin:14px 2px 6px; font-size:13px; font-weight:700; color:var(--muted); display:flex; justify-content:space-between; }
+  .sumgrid { display:grid; grid-template-columns:1fr 1fr; gap:8px 14px; }
+  .sumgrid b { font-size:17px; font-variant-numeric:tabular-nums; }
 </style>
 </head>
 <body>
@@ -100,9 +106,10 @@
     <input id="q" class="search" type="search" placeholder="Search stock (e.g. RELIANCE)" autocomplete="off" autocapitalize="characters">
     <div id="results" class="chips" style="margin-top:10px"></div>
     <div class="tabs">
-      <button class="tabbtn" id="tab-watch" onclick="setTab('watch')">Watchlist <span class="count" id="n-watch"></span></button>
+      <button class="tabbtn" id="tab-watch" onclick="setTab('watch')">Watch <span class="count" id="n-watch"></span></button>
       <button class="tabbtn" id="tab-signals" onclick="setTab('signals')">Signals <span class="count" id="n-signals"></span></button>
       <button class="tabbtn" id="tab-trades" onclick="setTab('trades')">Trades <span class="count" id="n-trades"></span></button>
+      <button class="tabbtn" id="tab-ledger" onclick="setTab('ledger')">Ledger</button>
     </div>
     <div id="watch">
       <div class="livebar"><span id="livestat"><span class="ldot"></span>Live prices off</span>
@@ -140,10 +147,22 @@
           <input class="search lin" id="t-sl" placeholder="Stop loss" inputmode="decimal">
           <input class="search lin" id="t-tgt" placeholder="Target" inputmode="decimal">
         </div>
+        <div style="display:flex;gap:8px">
+          <input class="search lin" id="t-qty" placeholder="Qty" inputmode="numeric">
+          <input class="search lin" id="t-exp" placeholder="Expense ₹ (brokerage, taxes)" inputmode="decimal">
+        </div>
         <button class="tabbtn on" style="width:100%;margin-top:4px" onclick="saveTrade()">Save &amp; send to Telegram alerts</button>
         <div class="sub" id="t-msg" style="margin-top:8px"></div>
       </div>
       <div id="tradelist" class="list"><div class="empty">No trades yet.</div></div>
+    </div>
+    <div id="ledger" class="hidden">
+      <div class="list" style="padding:12px 14px;margin-bottom:10px" id="ledsum"></div>
+      <div id="ledlist"></div>
+      <div style="display:flex;gap:8px;margin:10px 0">
+        <button class="icon-btn" onclick="exportLedger()">⬇ Export CSV</button>
+      </div>
+      <div class="sub">The ledger is saved on this iPhone only (not on the website). Export it now and then as a backup.</div>
     </div>
     <p class="note">BUY/SELL marks a first touch of a fresh zone, or a false breakout (FB): a wick beyond the zone that closes back inside. They are chart conditions to review, not trade instructions.</p>
   </section>
@@ -186,7 +205,7 @@ try { tab = localStorage.getItem("tab") || "watch"; } catch(e){}
 function setTab(t){
   tab = t;
   try { localStorage.setItem("tab", t); } catch(e){}
-  ["watch","signals","trades"].forEach(k => {
+  ["watch","signals","trades","ledger"].forEach(k => {
     $(k).classList.toggle("hidden", k !== t);
     $("tab-" + k).classList.toggle("on", k === t);
   });
@@ -236,11 +255,77 @@ function saveTrade(){
   if(!(sl > 0)){ msg.textContent = "Enter the stop loss."; return; }
   if(entry > 0 && ((tSideVal === "BUY" && sl >= entry) || (tSideVal === "SELL" && sl <= entry))){
     msg.textContent = `For a ${tSideVal} the stop loss must be ${tSideVal === "BUY" ? "below" : "above"} the entry.`; return; }
-  trades[sym] = {side:tSideVal, entry: entry > 0 ? entry : null, sl, tgt: tgt > 0 ? tgt : null, at: new Date().toLocaleString()};
+  const qty = parseFloat($("t-qty").value), exp = parseFloat($("t-exp").value);
+  trades[sym] = {side:tSideVal, entry: entry > 0 ? entry : null, sl, tgt: tgt > 0 ? tgt : null,
+                 qty: qty > 0 ? qty : null, exp: exp >= 0 ? exp : 0, at: new Date().toISOString()};
   lsSet("trades", trades); renderTrades(); liveSubscribe();
   sendToBot(`trade ${sym} ${tSideVal} ${entry > 0 ? entry : ""} SL ${sl}${tgt > 0 ? " TGT " + tgt : ""}`.replace(/\s+/g, " "), msg);
-  ["t-sym","t-entry","t-sl","t-tgt"].forEach(id => $(id).value = "");
+  ["t-sym","t-entry","t-sl","t-tgt","t-qty","t-exp"].forEach(id => $(id).value = "");
 }
+let ledger = lsGet("ledger") || [];
+function bookTrade(sym){
+  const t = trades[sym], price = parseFloat(($("bk-" + sym) || {}).value);
+  if(!t) return;
+  if(!(price > 0)){ $("t-msg").textContent = `Type the booked price for ${sym}, then tap Book.`; return; }
+  if(!t.entry){ $("t-msg").textContent = `${sym} has no entry price, so P&L can't be worked out. Remove it and add it again with the entry.`; return; }
+  const dir = t.side === "BUY" ? 1 : -1, qty = t.qty || 1;
+  const gross = (price - t.entry) * dir * qty, exp = t.exp || 0;
+  const tok = index && index.tok ? String(index.tok[sym]) : null, d = tok && LIVE.data[tok];
+  const reason = d ? ((t.side === "BUY" ? d.ltp <= t.sl : d.ltp >= t.sl) ? "SL" :
+                      (t.tgt && (t.side === "BUY" ? d.ltp >= t.tgt : d.ltp <= t.tgt)) ? "Target" : "Manual") : "Manual";
+  const now = new Date();
+  ledger.push({date: now.toISOString().slice(0, 10), time: now.toTimeString().slice(0, 5), sym, side: t.side,
+               qty: t.qty || null, entry: t.entry, exit: price, gross: +gross.toFixed(2), exp, net: +(gross - exp).toFixed(2),
+               reason, opened: t.at});
+  lsSet("ledger", ledger);
+  delete trades[sym]; lsSet("trades", trades);
+  renderTrades(); renderLedger();
+  $("t-msg").innerHTML = `Booked ${sym}: net <b class="${gross - exp >= 0 ? "up" : "dn"}">₹${fmt(gross - exp)}</b> – added to the Ledger.`;
+  if(reason === "Manual") sendToBot(`close ${sym}`, $("t-msg"));     // stop the SL/target alert
+}
+function inr(v){ return (v < 0 ? "-₹" : "₹") + Math.abs(v).toLocaleString("en-IN", {maximumFractionDigits: 2}); }
+function renderLedger(){
+  const sum = (arr, k) => arr.reduce((a, x) => a + (x[k] || 0), 0);
+  const today = new Date().toISOString().slice(0, 10), month = today.slice(0, 7);
+  const tday = ledger.filter(x => x.date === today), tmon = ledger.filter(x => x.date.startsWith(month));
+  const wins = ledger.filter(x => x.net > 0).length;
+  const cls = v => v >= 0 ? "up" : "dn";
+  $("ledsum").innerHTML = `<div class="sumgrid">
+    <div><div class="sub">Today</div><b class="${cls(sum(tday, "net"))}">${inr(sum(tday, "net"))}</b></div>
+    <div><div class="sub">This month</div><b class="${cls(sum(tmon, "net"))}">${inr(sum(tmon, "net"))}</b></div>
+    <div><div class="sub">All trades (net)</div><b class="${cls(sum(ledger, "net"))}">${inr(sum(ledger, "net"))}</b></div>
+    <div><div class="sub">Trades · wins</div><b>${ledger.length} · ${wins}</b></div>
+    <div><div class="sub">Gross P&amp;L</div><b class="${cls(sum(ledger, "gross"))}">${inr(sum(ledger, "gross"))}</b></div>
+    <div><div class="sub">Expenses</div><b>${inr(sum(ledger, "exp"))}</b></div></div>`;
+  const box = $("ledlist");
+  if(!ledger.length){ box.innerHTML = '<div class="list"><div class="empty">Booked trades appear here.</div></div>'; return; }
+  const days = {};
+  ledger.forEach((x, i) => (days[x.date] = days[x.date] || []).push([x, i]));
+  box.innerHTML = Object.keys(days).sort().reverse().map(day => {
+    const rows = days[day], net = rows.reduce((a, [x]) => a + x.net, 0);
+    const label = new Date(day + "T00:00:00").toLocaleDateString("en-IN", {day:"2-digit", month:"short", year:"numeric", weekday:"short"});
+    return `<div class="ledday"><span>${label}</span><span class="${cls(net)}">${inr(net)}</span></div><div class="list">` +
+      rows.reverse().map(([x, i]) => `<div class="row"><span class="grow">
+        <div class="name"><span class="pill ${x.side === "BUY" ? "d" : "s"}">${x.side}</span> ${x.sym}
+          <span class="sub">· ${x.reason} · ${x.time}</span></div>
+        <div class="sub">${x.qty ? x.qty + " × " : ""}${fmt(x.entry)} → ${fmt(x.exit)} · gross ${inr(x.gross)} · exp ${inr(x.exp)}</div></span>
+        <span class="lv"><div class="ltp ${cls(x.net)}">${inr(x.net)}</div>
+        <button class="icon-btn" style="margin-top:4px" onclick="delLedger(${i}, this)">Delete</button></span></div>`).join("") + "</div>";
+  }).join("");
+}
+function delLedger(i, btn){
+  if(btn.dataset.sure !== "1"){ btn.dataset.sure = "1"; btn.textContent = "Sure?"; return; }
+  ledger.splice(i, 1); lsSet("ledger", ledger); renderLedger();
+}
+function exportLedger(){
+  const head = "date,time,stock,side,qty,entry,exit,gross,expense,net,reason";
+  const rows = ledger.map(x => [x.date, x.time, x.sym, x.side, x.qty || "", x.entry, x.exit, x.gross, x.exp, x.net, x.reason].join(","));
+  const blob = new Blob([[head].concat(rows).join("\n")], {type:"text/csv"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = `zone-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
 function removeTrade(sym){
   delete trades[sym]; lsSet("trades", trades); renderTrades();
   sendToBot(`close ${sym}`, $("t-msg"));
@@ -255,7 +340,11 @@ function renderTrades(){
     const t = trades[sym], row = document.createElement("div"); row.className = "row";
     row.innerHTML = `<span class="grow"><div class="name"><span class="pill ${t.side === "BUY" ? "d" : "s"}">${t.side}</span> ${sym}</div>
       <div class="sub">${t.entry ? "Entry " + fmt(t.entry) + " · " : ""}SL ${fmt(t.sl)}${t.tgt ? " · TGT " + fmt(t.tgt) : ""}</div>
-      <div class="sub" data-tr="${sym}"></div></span>
+      <div class="sub">${t.qty ? "Qty " + t.qty : "Qty –"}${t.exp ? " · Exp ₹" + fmt(t.exp) : ""}</div>
+      <div class="sub" data-tr="${sym}"></div>
+      <div class="bookbox" data-bk="${sym}">
+        <input id="bk-${sym}" placeholder="Booked price" inputmode="decimal">
+        <button class="icon-btn" onclick="bookTrade('${sym}')">Book</button></div></span>
       <span class="lv"><div class="ltp" data-tl="${sym}"></div>
       <button class="icon-btn" style="margin-top:4px" onclick="removeTrade('${sym}')">Remove</button></span>`;
     box.appendChild(row);
@@ -270,6 +359,12 @@ function paintTrade(sym){
   lt.textContent = fmt(d.ltp); lt.className = "ltp " + (pnl === null ? "" : pnl >= 0 ? "up" : "dn");
   const toSl = Math.abs(d.ltp - t.sl), toT = t.tgt ? Math.abs(t.tgt - d.ltp) : null;
   const hitSl = buy ? d.ltp <= t.sl : d.ltp >= t.sl, hitT = t.tgt && (buy ? d.ltp >= t.tgt : d.ltp <= t.tgt);
+  const bk = document.querySelector(`[data-bk="${CSS.escape(sym)}"]`);
+  if(bk && (hitSl || hitT) && !bk.dataset.flag){
+    bk.dataset.flag = 1;
+    bk.insertAdjacentHTML("beforebegin", `<div style="margin-top:6px"><b class="${hitSl ? "dn" : "up"}">${hitSl ? "SL hit" : "Target hit"} – enter your booked price:</b></div>`);
+    const inp = $("bk-" + sym); if(inp && !inp.value) inp.value = hitSl ? t.sl : t.tgt;
+  }
   info.innerHTML = (pnl !== null ? `<span class="${pnl >= 0 ? "up" : "dn"}">${pnl >= 0 ? "+" : ""}${fmt(pnl)} pts</span> · ` : "") +
     (hitSl ? '<b class="dn">SL hit</b>' : hitT ? '<b class="up">Target hit</b>'
            : `${fmt(toSl)} to SL${toT !== null ? " · " + fmt(toT) + " to target" : ""}`);
@@ -461,10 +556,10 @@ async function loadIndex(){
       const t = JSON.parse(localStorage.getItem("tok") || "{}");
       index.tok = t; for(const k in t) index.tokSym[String(t[k])] = k;
     } catch(err){}
-    renderWatch(); renderTrades();
+    renderWatch(); renderTrades(); renderLedger();
     return;
   }
-  renderSignals(); renderSearch(); renderWatch(); renderTrades();
+  renderSignals(); renderSearch(); renderWatch(); renderTrades(); renderLedger();
 }
 
 function renderSignals(){
