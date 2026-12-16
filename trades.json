@@ -14,8 +14,10 @@
   "entry": 441.5,
   "sl": 448.0,
   "tgt": 434.0,
-  "status": "open",
-  "at": "16-Dec 10:19"
+  "status": "sl",
+  "at": "16-Dec 10:19",
+  "hit_at": "16-Dec 14:57:06",
+  "hit_price": 448.0
  },
  "RELIANCE": {
   "side": "BUY",
