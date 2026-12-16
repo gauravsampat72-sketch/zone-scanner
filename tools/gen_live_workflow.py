@@ -33,7 +33,7 @@ concurrency:
 jobs:
   session:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 358
     environment:
       name: github-pages
     env:
@@ -68,8 +68,11 @@ jobs:
           else:
               slots = [at(9, 30) + timedelta(minutes=15 * k) for k in range(22)]   # 09:30 .. 14:45
               stop = at(14, 52)
-              if now.weekday() >= 5 or now >= at(13, 0):
-                  ok = False            # weekend, or a late duplicate start: do nothing
+              # weekend, a stray early start (GitHub sometimes fires timers hours late/early),
+              # or a late duplicate: do nothing. Starting before ~08:57 would also hit
+              # GitHub's 6-hour limit before the 14:30 hand-over.
+              if now.weekday() >= 5 or now < at(8, 57) or now >= at(13, 0):
+                  ok = False
           slots = [s for s in slots if s > now - timedelta(minutes=5)]
           if not slots or now >= stop:
               ok = False
