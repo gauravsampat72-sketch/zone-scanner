@@ -12,7 +12,9 @@
   "entry": 10767.0,
   "sl": 10935.0,
   "tgt": 10550.0,
-  "status": "open",
-  "at": "16-Dec 05:14"
+  "status": "target",
+  "at": "16-Dec 05:14",
+  "hit_at": "16-Dec 10:13:37",
+  "hit_price": 10549.0
  }
 }
