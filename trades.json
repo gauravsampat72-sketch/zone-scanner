@@ -4,8 +4,10 @@
   "entry": 1886.0,
   "sl": 1870.0,
   "tgt": 1960.0,
-  "status": "open",
-  "at": "15-Dec 12:30"
+  "status": "sl",
+  "at": "15-Dec 12:30",
+  "hit_at": "16-Dec 14:51:44",
+  "hit_price": 1864.9
  },
  "BHEL": {
   "side": "SELL",
