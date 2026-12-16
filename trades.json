@@ -6,5 +6,13 @@
   "tgt": 1960.0,
   "status": "open",
   "at": "15-Dec 12:30"
+ },
+ "BHEL": {
+  "side": "SELL",
+  "entry": 441.5,
+  "sl": 448.0,
+  "tgt": 434.0,
+  "status": "open",
+  "at": "16-Dec 10:19"
  }
 }
