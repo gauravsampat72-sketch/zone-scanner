@@ -44,5 +44,13 @@
   "tgt": 13800.0,
   "status": "open",
   "at": "17-Dec 10:47"
+ },
+ "BAJAJ-AUTO": {
+  "side": "BUY",
+  "entry": 10335.0,
+  "sl": 10190.0,
+  "tgt": 10600.0,
+  "status": "open",
+  "at": "17-Dec 12:27"
  }
 }
