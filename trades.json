@@ -36,5 +36,13 @@
   "tgt": 4350.0,
   "status": "open",
   "at": "17-Dec 10:30"
+ },
+ "MARUTI": {
+  "side": "BUY",
+  "entry": 13457.0,
+  "sl": 13350.0,
+  "tgt": 13800.0,
+  "status": "open",
+  "at": "17-Dec 10:47"
  }
 }
