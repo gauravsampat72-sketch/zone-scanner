@@ -34,8 +34,10 @@
   "entry": 4252.0,
   "sl": 4230.0,
   "tgt": 4350.0,
-  "status": "open",
-  "at": "17-Dec 10:30"
+  "status": "target",
+  "at": "17-Dec 10:30",
+  "hit_at": "18-Dec 10:44:59",
+  "hit_price": 4350.0
  },
  "MARUTI": {
   "side": "BUY",
