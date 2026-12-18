@@ -39,14 +39,6 @@
   "hit_at": "18-Dec 10:44:59",
   "hit_price": 4350.0
  },
- "MARUTI": {
-  "side": "BUY",
-  "entry": 13457.0,
-  "sl": 13350.0,
-  "tgt": 13800.0,
-  "status": "open",
-  "at": "17-Dec 10:47"
- },
  "BAJAJ-AUTO": {
   "side": "BUY",
   "entry": 10335.0,
