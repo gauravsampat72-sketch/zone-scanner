@@ -52,15 +52,5 @@
   "tgt": 10600.0,
   "status": "open",
   "at": "17-Dec 12:27"
- },
- "BSE": {
-  "side": "SELL",
-  "entry": 4140.0,
-  "sl": 4190.0,
-  "tgt": 4070.0,
-  "status": "sl",
-  "at": "18-Dec 09:24",
-  "hit_at": "18-Dec 10:14:24",
-  "hit_price": 4190.0
  }
 }
