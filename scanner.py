@@ -336,9 +336,8 @@ def load_live():
     out = {}
     for name, rows in data.get("c", {}).items():
         if rows:
-            df = pd.DataFrame([r[1:] for r in rows], columns=["open", "high", "low", "close"],
-                              index=pd.to_datetime([r[0] for r in rows]))
-            df["volume"] = 0.0
+            df = pd.DataFrame([(r[1:6] + [0])[:5] for r in rows], columns=COLS,
+                              index=pd.to_datetime([r[0] for r in rows])).astype(float)
             out[name] = df
     print(f"live candles: {len(out)} stocks, {data.get('ticks', 0)} ticks, written {data.get('written')}")
     return out
@@ -357,6 +356,8 @@ def merge_live(hist, live):
         out.loc[common, "high"] = pd.concat([hist.loc[common, "high"], live.loc[common, "high"]], axis=1).max(axis=1)
         out.loc[common, "low"] = pd.concat([hist.loc[common, "low"], live.loc[common, "low"]], axis=1).min(axis=1)
         out.loc[common, "close"] = live.loc[common, "close"]
+        out.loc[common, "volume"] = pd.concat([hist.loc[common, "volume"], live.loc[common, "volume"]],
+                                              axis=1).max(axis=1)
     return out
 
 
@@ -418,6 +419,7 @@ def main():
     url = app_url()
     lines, summary = [], {}
     problems = []
+    zones_all = {}
     for name in stocks:
         try:                                  # one bad stock must never stop the others
             src = {s: load_store(name, s) for s in SOURCES}
@@ -426,17 +428,24 @@ def main():
                 if save_merged:
                     for s_ in SOURCES:
                         save_store(name, s_, src[s_])
-            output_stock(name, src, now, today, market_closed, sent, st, lines, summary, url)
+            output_stock(name, src, now, today, market_closed, sent, st, lines, summary, url, zones_all)
         except Exception as e:
             problems.append(f"{name}: {type(e).__name__}: {e}")
+        try:
+            publish_footprint(name)
+        except Exception as e:
+            problems.append(f"{name} footprint: {type(e).__name__}: {e}")
     if problems:
         print(f"{len(problems)} stocks skipped:", "; ".join(problems[:5]), flush=True)
 
     if lines:
         telegram(f"Zone signals {now:%d-%b %H:%M}\n\n" + "\n\n".join(lines))
+    with open(os.path.join(SITE_DATA, "zones_all.json"), "w") as f:
+        json.dump(zones_all, f, separators=(",", ":"))
     with open(os.path.join(SITE_DATA, "index.json"), "w") as f:
         json.dump({"u": now.strftime("%d-%b-%Y %H:%M"), "stocks": list(stocks), "tok": stocks, "bot": bot_username(),
-                   "signals": st["signals"][::-1], "sum": summary}, f, separators=(",", ":"))
+                   "signals": st["signals"][::-1], "fps": footprint_signals(), "sum": summary}, f,
+                  separators=(",", ":"))
     st["sent"] = sorted(sent)
     with open(STATE_FILE, "w") as f:
         json.dump(st, f)
@@ -486,7 +495,36 @@ def fetch_and_store(mode, now, today, meta, do_backfill, t0):
     return stocks
 
 
-def output_stock(name, src, now, today, market_closed, sent, st, lines, summary, url):
+FP_DIR = os.path.join(STORE, "fp")
+
+
+def publish_footprint(name):
+    """Copy the stock's footprint (written by live.py into the store) to the app's data."""
+    src = os.path.join(FP_DIR, f"{name.replace('/', '_')}.json")
+    if not os.path.exists(src):
+        return
+    with open(src) as f:
+        data = f.read()
+    folder = os.path.join(SITE_DATA, name)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "fp.json"), "w") as f:
+        f.write(data)
+
+
+def footprint_signals(days=5):
+    """Footprint BUY/SELL signals of the last few trading days, newest first."""
+    try:
+        with open(os.path.join(FP_DIR, "_signals.json")) as f:
+            sig = json.load(f)
+    except Exception:
+        return []
+    out = []
+    for day in sorted(sig)[-days:]:
+        out += sig[day]
+    return out[::-1]
+
+
+def output_stock(name, src, now, today, market_closed, sent, st, lines, summary, url, zones_all=None):
     """Zones, signals and chart files for one stock."""
     frames, forming = {}, {}
     for tf, (s, minutes, years) in TIMEFRAMES.items():
@@ -515,6 +553,10 @@ def output_stock(name, src, now, today, market_closed, sent, st, lines, summary,
         shown = pd.concat([df, forming[tf]]) if tf in forming else df
         with open(os.path.join(folder, f"{tf}.json"), "w") as f:
             json.dump(chart_file(shown, zones, events, ended), f, separators=(",", ":"))
+        if zones_all is not None:
+            zones_all.setdefault(name, []).extend(
+                [tf, z["kind"][0], round(float(z["bottom"]), 2), round(float(z["top"]), 2), epoch(df.index[z["created"]])]
+                for z in zones if not z["touched"])
         px = float(df["close"].iloc[-1])
         last_px = px if tf == "15m" or last_px is None else last_px
         status += zone_status(px, zones, tf)

@@ -94,6 +94,13 @@ jobs:
           path: store
           key: store-${{ github.run_id }}
           restore-keys: store-
+      - name: Restore last published zones (footprint signals from the first candle)
+        if: steps.plan.outputs.ok == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: site/data
+          key: site-data-none-${{ github.run_id }}
+          restore-keys: site-data-
       - if: steps.plan.outputs.ok == 'true'
         run: pip install -r requirements.txt
       - name: Start live collector and history refresh (in background)

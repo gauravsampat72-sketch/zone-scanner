@@ -43,6 +43,10 @@
   .tfbar { display:flex; gap:5px; padding:2px 0 10px; }
   .tf { padding:9px 0; border-radius:9px; border:1px solid var(--line); background:var(--card); font-weight:600; flex:1 1 0; min-width:0; }
   .tf.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .tf.fp { flex:0 0 auto; padding:9px 8px; }
+  .tf.fp.on { background:#7c3aed; border-color:#7c3aed; }
+  .pill.f { background:rgba(124,58,237,.15); color:#7c3aed; }
+  .fpwhy { font-size:12px; color:var(--muted); margin-top:2px; }
   #chart { width:100%; height:62vh; min-height:340px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
   .legend { display:flex; gap:14px; color:var(--muted); font-size:12px; margin:8px 4px; flex-wrap:wrap; }
   .sw { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:-2px; margin-right:4px; }
@@ -165,7 +169,7 @@
       </div>
       <div class="sub">The ledger is saved on this iPhone only (not on the website). Export it now and then as a backup.</div>
     </div>
-    <p class="note">BUY/SELL marks a first touch of a fresh zone, or a false breakout (FB): a wick beyond the zone that closes back inside. They are chart conditions to review, not trade instructions.</p>
+    <p class="note">BUY/SELL marks a first touch of a fresh zone, or a false breakout (FB): a wick beyond the zone that closes back inside. F·BUY / F·SELL also need the volume footprint to agree: sellers absorbed at a demand zone (or buyers at a supply zone), or delta flipping, on 1.5× normal volume. The footprint is estimated from Angel One's live feed (price up = buying, down = selling), so it is approximate. They are chart conditions to review, not trade instructions.</p>
   </section>
 
   <section id="view" class="hidden">
@@ -186,6 +190,8 @@
       <span><span class="sw" style="background:rgba(120,120,120,.25)"></span>Lighter = already tested</span>
       <span><span class="sw" style="border:1px dashed var(--muted)"></span>Dotted = broken zone</span>
       <span><b style="color:var(--green)">▲B</b> buy · <b style="color:var(--red)">▼S</b> sell · FB = false breakout</span>
+      <span><b style="color:#7c3aed">◆F▲ / F▼</b> footprint buy/sell (zone + volume)</span>
+      <span><b>FP</b> button: volume per price — <b style="color:var(--red)">sellers</b> left, <b style="color:var(--green)">buyers</b> right, box = most traded price, number under candle = delta. Pinch to zoom in. Updates every 15 min.</span>
     </div>
     <div id="zonelist" class="list zones"></div>
   </section>
@@ -194,7 +200,7 @@
 <script>
 const TFS = ["15m","25m","60m","75m","125m","D"];
 const $ = id => document.getElementById(id);
-let index = null, stockCache = {}, chart = null, current = null;
+let index = null, stockCache = {}, fpCache = {}, chart = null, current = null;
 
 const NEAR = 0.01;   // "near" = within 1% of a zone
 function loadWatch(){ try { return JSON.parse(localStorage.getItem("watch") || "[]"); } catch(e){ return []; } }
@@ -586,7 +592,7 @@ async function getJSON(path){
 }
 
 async function loadIndex(){
-  index = null; stockCache = {};
+  index = null; stockCache = {}; fpCache = {};
   try {
     index = await getJSON("data/index.json");
     index.tokSym = {}; for(const k in (index.tok || {})) index.tokSym[String(index.tok[k])] = k;
@@ -606,11 +612,40 @@ async function loadIndex(){
   renderSignals(); renderSearch(); renderWatch(); renderTrades(); renderLedger();
 }
 
+function shortN(n){
+  const a = Math.abs(n), s = a >= 1e7 ? (a/1e7).toFixed(2) + "Cr" : a >= 1e5 ? (a/1e5).toFixed(1) + "L"
+    : a >= 1e3 ? (a/1e3).toFixed(1) + "k" : String(Math.round(a));
+  return (n < 0 ? "-" : "+") + s;
+}
 function renderSignals(){
   const box = $("signals");
-  $("n-signals").textContent = index.signals.length ? `(${index.signals.length})` : "";
-  if(!index.signals.length){ box.innerHTML = '<div class="empty">No signals yet today.</div>'; return; }
+  const fps = index.fps || [];
+  const todayFp = fps.filter(s => s.date === (fps[0] || {}).date);
+  const total = index.signals.length + todayFp.length;
+  $("n-signals").textContent = total ? `(${total})` : "";
+  if(!index.signals.length && !fps.length){ box.innerHTML = '<div class="empty">No signals yet today.</div>'; return; }
   box.innerHTML = "";
+  if(fps.length){
+    const h = document.createElement("div"); h.className = "sub"; h.style.cssText = "padding:10px 14px 4px;font-weight:600";
+    h.textContent = "Footprint signals (zone + volume)"; box.appendChild(h);
+  }
+  fps.slice(0, 40).forEach(s => {
+    const b = document.createElement("button");
+    b.className = "row";
+    const buy = s.k === "d", day = s.date ? s.date.slice(8, 10) + "-" + s.date.slice(5, 7) : "";
+    b.innerHTML = `<span class="dot ${s.k}"></span>
+      <span class="grow"><div class="name"><span class="pill f">F·${buy ? "BUY" : "SELL"}</span>
+        ${s.s} <span class="tag">${s.tf}</span></div>
+      <div class="sub">${buy?"Demand":"Supply"} ${fmt(s.b)} – ${fmt(s.t)} · close ${fmt(s.c)} · SL ${fmt(s.sl)} · 2R ${fmt(s.tg)}</div>
+      <div class="fpwhy">${s.why} · vol ${s.rv}× · Δ ${shortN(s.dl)}${s.bk ? " · book " + s.bk : ""}</div></span>
+      <span class="sub">${s.at}${s.date !== (fps[0] || {}).date ? "<br>" + day : ""}</span>`;
+    b.onclick = () => { location.hash = `${s.s}/15m`; };
+    box.appendChild(b);
+  });
+  if(fps.length && index.signals.length){
+    const h = document.createElement("div"); h.className = "sub"; h.style.cssText = "padding:10px 14px 4px;font-weight:600";
+    h.textContent = "Zone signals today"; box.appendChild(h);
+  }
   index.signals.forEach(s => {
     const b = document.createElement("button");
     b.className = "row";
@@ -655,6 +690,13 @@ async function openStock(sym, tf){
     b.onclick = () => { location.hash = `${sym}/${t}`; };
     bar.appendChild(b);
   });
+  if(tf !== "D"){
+    const f = document.createElement("button");
+    f.className = "tf fp" + (fpOn ? " on" : ""); f.textContent = "FP";
+    f.onclick = () => { fpOn = !fpOn; lsSet("fpOn", fpOn); f.classList.toggle("on", fpOn);
+                        if(cur && cur.d) drawWithFp(cur.d, cur.tf, !fpOn); };
+    bar.appendChild(f);
+  }
   $("zonelist").innerHTML = '<div class="empty">Loading chart…</div>';
   const key = sym + "/" + tf;
   let d = stockCache[key];
@@ -663,9 +705,83 @@ async function openStock(sym, tf){
     catch(e){ d = null; }
   }
   if(!current || current.sym !== sym || current.tf !== tf) return;  // user moved on
-  draw(d, tf);
+  await drawWithFp(d, tf);
   liveSubscribe();
-  if(d && await fillGap(sym, tf, d) && current && current.sym === sym && current.tf === tf) draw(d, tf);
+  if(d && await fillGap(sym, tf, d) && current && current.sym === sym && current.tf === tf) await drawWithFp(d, tf);
+}
+
+/* ---------- volume footprint (approximate, from Angel's live feed; see footprint.py) ---------- */
+let fpOn = lsGet("fpOn") === true;
+async function loadFP(sym){
+  if(fpCache[sym] !== undefined) return fpCache[sym];
+  try { fpCache[sym] = await getJSON("data/" + encodeURIComponent(sym) + "/fp.json"); }
+  catch(e){ fpCache[sym] = null; }
+  return fpCache[sym];
+}
+function candleAt(d, tf, t){                // chart candle that contains time t (or -1)
+  let lo = 0, hi = d.t.length - 1, i = -1;
+  while(lo <= hi){ const m = (lo + hi) >> 1; if(d.t[m] <= t){ i = m; lo = m + 1; } else hi = m - 1; }
+  if(i < 0) return -1;
+  const m = tfMinutes(tf);
+  return t < d.t[i] + (m ? m * 60 : 86400) ? i : -1;
+}
+function fpAggregate(fp, d, tf){
+  if(!fp || !fp.days || !tfMinutes(tf)) return [];
+  const out = new Map();
+  for(const day in fp.days){
+    const rec = fp.days[day], st = rec.st || 1;
+    for(const r of rec.c || []){
+      const i = candleAt(d, tf, r[0]); if(i < 0) continue;
+      let a = out.get(i); if(!a){ a = {i, st, v:0, d:0, lv:new Map()}; out.set(i, a); }
+      a.v += r[1]; a.d += r[2];
+      for(let j = 4; j + 1 < r.length; j += 2){
+        const b = r[j], s = r[j+1]; if(!b && !s) continue;
+        const k = r[3] + (j - 4) / 2, x = a.lv.get(k) || [0, 0];
+        x[0] += b; x[1] += s; a.lv.set(k, x);
+      }
+    }
+  }
+  return [...out.values()].filter(a => a.lv.size).map(a => {
+    let max = 0, poc = null;
+    for(const [k, x] of a.lv){ if(x[0] + x[1] > max){ max = x[0] + x[1]; poc = k; } }
+    const ks = [...a.lv.keys()];
+    return {...a, max, poc, lo:(Math.min(...ks) - 0.5) * a.st, hi:(Math.max(...ks) + 0.5) * a.st};
+  });
+}
+function fpSeries(rows, d){
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  return {type:"custom", z:3, clip:true, silent:true, data:rows.map(r => [r.i, r.lo, r.hi]), encode:{x:0, y:[1, 2]},
+    renderItem:(params, api) => {
+      const r = rows[params.dataIndex]; if(!r || !r.max) return;
+      const w = api.size([1, 0])[0]; if(w < 8) return;             // zoomed out too far to see
+      const cx = api.coord([r.i, 0])[0], half = w * 0.47, kids = [];
+      for(const [k, x] of r.lv){
+        const y1 = api.coord([r.i, (k + 0.5) * r.st])[1], y2 = api.coord([r.i, (k - 0.5) * r.st])[1];
+        const y = Math.min(y1, y2), h = Math.max(1, Math.abs(y2 - y1) - 0.5);
+        const sw = x[1] / r.max * half, bw = x[0] / r.max * half;
+        if(sw) kids.push({type:"rect", shape:{x:cx - sw, y, width:sw, height:h}, style:{fill:"rgba(220,38,38,.6)"}});
+        if(bw) kids.push({type:"rect", shape:{x:cx, y, width:bw, height:h}, style:{fill:"rgba(22,163,74,.6)"}});
+        if(k === r.poc && w >= 14) kids.push({type:"rect", shape:{x:cx - half, y, width:half * 2, height:h},
+          style:{fill:"none", stroke:dark ? "rgba(229,231,235,.8)" : "rgba(17,24,39,.75)", lineWidth:1}});
+        if(w >= 64 && h >= 9) kids.push({type:"text", style:{text:shortN(x[1]).slice(1) + "×" + shortN(x[0]).slice(1),
+          x:cx, y:y + h / 2, align:"center", verticalAlign:"middle", fontSize:8, fill:dark ? "#e5e7eb" : "#111827"}});
+      }
+      if(w >= 16){
+        const yl = api.coord([r.i, Math.min(d.l[r.i], r.lo)])[1];
+        kids.push({type:"text", style:{text:shortN(r.d), x:cx, y:yl + 6, align:"center", verticalAlign:"top",
+          fontSize:8, fontWeight:700, fill:r.d >= 0 ? "#16a34a" : "#dc2626"}});
+      }
+      return {type:"group", children:kids};
+    }};
+}
+async function drawWithFp(d, tf, keepView){
+  let rows = [];
+  if(fpOn && d && current && tfMinutes(tf)){
+    const fp = await loadFP(current.sym);
+    if(!cur || cur.d !== d){ /* first draw of this chart */ }
+    rows = fpAggregate(fp, d, tf);
+  }
+  draw(d, tf, rows, keepView);
 }
 
 function unpack(d){          // compact chart file (v2) -> t, o, h, l, c arrays
@@ -845,7 +961,7 @@ setInterval(async () => {
   } catch(e){}
 }, 120000);
 
-function draw(d, tf){
+function draw(d, tf, fpRows = [], keepView = false){
   if(!chart){
     chart = echarts.init($("chart"), null, {renderer:"canvas"}); setupCrosshair($("chart"));
     // iPhone sometimes reports the wrong size right after full screen / rotation:
@@ -857,7 +973,7 @@ function draw(d, tf){
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const txt = dark ? "#9aa3b2" : "#6b7280", grid = dark ? "#2a2f3a" : "#eef0f3";
   if(!d.t.length){ chart.clear(); $("zonelist").innerHTML = '<div class="empty">No data for this timeframe.</div>'; return; }
-  const n = d.t.length, PAD = 12;                 // empty space after the last candle
+  const n = d.t.length, PAD = fpRows.length ? 3 : 12;                 // empty space after the last candle
   const x = d.t.map(s => label(s, tf)).concat(Array.from({length:PAD}, (_, i) => "\u200b".repeat(i+1)));
   const ohlc = d.t.map((_, i) => [d.o[i], d.c[i], d.l[i], d.h[i]]);   // ECharts: open, close, low, high
   const lastClose = d.c[n-1];
@@ -874,8 +990,20 @@ function draw(d, tf){
                             borderColor:line, borderWidth:1, borderType:"dashed"}},
                 {xAxis:idxOf(z.e), yAxis:z.t}]);
   });
-  const startValue = Math.max(0, n - 80), endValue = x.length - 1;
-  cur = {sym: current && current.sym, tf, d, x, ohlc, n, PAD};
+  let startValue = Math.max(0, n - (fpRows.length ? 10 : 80)), endValue = x.length - 1;
+  if(keepView && chart){
+    const dz = (chart.getOption().dataZoom || [])[0];
+    if(dz && dz.startValue !== undefined){ startValue = dz.startValue; endValue = dz.endValue; }
+  }
+  cur = {sym: current && current.sym, tf, d, x, ohlc, n, PAD, fp:new Map(fpRows.map(r => [r.i, r]))};
+  // footprint BUY/SELL (zone + volume) from the scanner's live session
+  const fpMarks = (index && index.fps || []).filter(s => current && s.s === current.sym).map(s => {
+    const i = candleAt(d, tf, s.e); if(i < 0) return null;
+    const buy = s.k === "d";
+    return {coord:[i, buy ? d.l[i] : d.h[i]], value:buy ? "F▲" : "F▼", symbol:"diamond", symbolSize:9,
+      symbolOffset:[0, (buy ? 1 : -1) * (fpRows.length ? 34 : 24)], itemStyle:{color:"#7c3aed"},
+      label:{show:true, position:buy ? "bottom" : "top", distance:1, color:"#7c3aed", fontSize:9, fontWeight:700}};
+  }).filter(Boolean);
   const marks = (d.g || []).map(g => {
     const i = d.t.indexOf(g[0]); if(i < 0) return null;
     const buy = g[1] === "B", fb = g[2] === "f";
@@ -884,26 +1012,30 @@ function draw(d, tf){
       symbol:"triangle", symbolSize:fb ? 11 : 9, symbolRotate:buy ? 0 : 180,
       symbolOffset:[0, buy ? 9 : -9], itemStyle:{color:col},
       label:{show:true, position:buy ? "bottom" : "top", distance:2, color:col, fontSize:9, fontWeight:700}};
-  }).filter(Boolean);
+  }).filter(Boolean).concat(fpMarks);
   chart.setOption({
     animation:false,
     grid:{left:8, right:58, top:16, bottom:58},
     tooltip:{trigger:"axis", triggerOn:"none", axisPointer:{type:"cross"}, confine:true,
       formatter: p => { const i = p[0].dataIndex; if(!cur || i >= cur.n) return "";
-        return `${cur.x[i]}<br>O ${fmt(d.o[i])}  H ${fmt(d.h[i])}<br>L ${fmt(d.l[i])}  C ${fmt(d.c[i])}`; }},
+        const f = cur.fp && cur.fp.get(i);
+        return `${cur.x[i]}<br>O ${fmt(d.o[i])}  H ${fmt(d.h[i])}<br>L ${fmt(d.l[i])}  C ${fmt(d.c[i])}` +
+          (f ? `<br>Vol ${shortN(f.v).slice(1)} · Δ <b style="color:${f.d >= 0 ? "#16a34a" : "#dc2626"}">${shortN(f.d)}</b>` : ""); }},
     xAxis:{type:"category", data:x, boundaryGap:true, axisLine:{lineStyle:{color:grid}},
       axisLabel:{color:txt, fontSize:10, hideOverlap:true}},
     yAxis:{scale:true, position:"right", splitLine:{lineStyle:{color:grid}},
       axisLabel:{color:txt, fontSize:10}},
-    dataZoom:[{type:"inside", startValue, endValue, minValueSpan:20},
-      {type:"slider", startValue, endValue, minValueSpan:20, height:18, bottom:8, showDetail:false,
+    dataZoom:[{type:"inside", startValue, endValue, minValueSpan:fpRows.length ? 4 : 20},
+      {type:"slider", startValue, endValue, minValueSpan:fpRows.length ? 4 : 20, height:18, bottom:8, showDetail:false,
       borderColor:grid, textStyle:{color:txt}}],
     series:[{type:"candlestick", data:ohlc, large:true, largeThreshold:2000,
-      itemStyle:{color:"#16a34a", color0:"#dc2626", borderColor:"#16a34a", borderColor0:"#dc2626"},
+      itemStyle:{color:"#16a34a", color0:"#dc2626", borderColor:"#16a34a", borderColor0:"#dc2626",
+                 opacity:fpRows.length ? 0.3 : 1},
       markArea:{silent:true, data:areas},
       markPoint:{silent:true, animation:false, data:marks},
       markLine:{silent:true, symbol:"none", data:[{yAxis:lastClose}],
         lineStyle:{color:"#2563eb", type:"dashed"}, label:{formatter:fmt(lastClose), color:"#2563eb"}}}]
+      .concat(fpRows.length ? [fpSeries(fpRows, d)] : [])
   }, true);
   const zl = $("zonelist");
   if(!d.z.length){ zl.innerHTML = '<div class="empty">No active zones on this timeframe.</div>'; return; }

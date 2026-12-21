@@ -6,6 +6,9 @@ them to live_candles.json, which scanner.py (SCAN_MODE=build) merges with stored
 This avoids Angel's historical-candle API during market hours, which keeps refusing calls
 ("exceeding access rate") even at very low request rates.
 
+It also builds the volume footprint and footprint signals (footprint.py): the feed runs in
+"quote" mode, which adds the day's traded volume and the order book's total buy/sell quantity.
+
 Runs until STOP_AT (IST, "HH:MM"). Reconnects by itself; logs in again if needed.
 """
 import json
@@ -17,8 +20,11 @@ from datetime import datetime
 
 import websocket
 
+import requests
+
 from alerts import Alerts
-from scanner import IST, app_url, fno_stocks, login
+from footprint import Footprint
+from scanner import IST, app_url, fno_stocks, load_store, login
 
 URL = "wss://smartapisocket.angelone.in/smart-stream"
 OUT = "live_candles.json"
@@ -27,11 +33,12 @@ OPEN_MIN, CLOSE_MIN = 9 * 60 + 15, 15 * 60 + 30
 STEP = 5                                   # minutes per candle
 
 lock = threading.Lock()
-candles = {}                               # token -> {bucket_iso: [o, h, l, c]}
+candles = {}                               # token -> {bucket_iso: [o, h, l, c, volume]}
 first_tick = {}                            # token -> iso time of the first tick seen
 stats = {"ticks": 0, "connects": 0, "since": None}
 names = {}                                 # token -> stock name
 alerts = None
+fp = None
 
 
 def now_ist():
@@ -58,18 +65,28 @@ def on_tick(buf):
     b = bucket_of(ts)
     if not b:
         return
+    name = names.get(token, "")
     if alerts is not None:
-        alerts.on_price(names.get(token, ""), ltp)
+        alerts.on_price(name, ltp)
+    dv = 0
+    if fp is not None and name and len(buf) >= 123:      # quote mode: volume and order book totals
+        vol = struct.unpack_from("<q", buf, 67)[0]
+        tbq, tsq = struct.unpack_from("<d", buf, 75)[0], struct.unpack_from("<d", buf, 83)[0]
+        try:
+            dv = fp.on_tick(name, ts, datetime.fromisoformat(b), ltp, vol, tbq, tsq)
+        except Exception as e:
+            print("footprint tick failed:", e, flush=True)
     with lock:
         stats["ticks"] += 1
         first_tick.setdefault(token, ts.isoformat(timespec="seconds"))
         c = candles.setdefault(token, {}).get(b)
         if c is None:
-            candles[token][b] = [ltp, ltp, ltp, ltp]
+            candles[token][b] = [ltp, ltp, ltp, ltp, dv]
         else:
             c[1] = max(c[1], ltp)
             c[2] = min(c[2], ltp)
             c[3] = ltp
+            c[4] += dv
 
 
 def dump(names):
@@ -90,7 +107,7 @@ def run_socket(api, tokens, stop_at):
         stats["since"] = stats["since"] or now_ist().isoformat(timespec="seconds")
         for i in range(0, len(tokens), 500):
             ws.send(json.dumps({"correlationID": "zones", "action": 1,
-                                "params": {"mode": 1, "tokenList": [{"exchangeType": 1, "tokens": tokens[i:i + 500]}]}}))
+                                "params": {"mode": 2, "tokenList": [{"exchangeType": 1, "tokens": tokens[i:i + 500]}]}}))
         print(f"{now_ist():%H:%M:%S} connected, subscribed {len(tokens)} stocks", flush=True)
 
     def on_data(ws, data, kind, cont):
@@ -125,10 +142,46 @@ def main():
     global alerts
     names.update({str(t): n for n, t in stocks.items()})
     tokens = list(names)
+    global fp
     alerts = Alerts(stocks, now_ist, app_url())
+    fp = Footprint(list(stocks), now_ist, alerts.out.put, alerts.active, app_url())
+    alerts.footprint = fp
     threading.Thread(target=alerts.run, args=(stop_at,), daemon=True).start()
     print(f"touch alerts for: {', '.join(alerts.watch) or '(no watchlist yet)'}", flush=True)
     api = login()
+
+    def prepare():
+        url = app_url()
+
+        def get_json(path):
+            if not url:
+                return None
+            try:
+                r = requests.get(url + path, timeout=20)
+                return r.json() if r.ok else None
+            except Exception:
+                return None
+        try:
+            fp.load_published(get_json)      # earlier footprint today (e.g. from the morning session)
+        except Exception as e:
+            print("could not load published footprint:", e, flush=True)
+        fp.load_avgs(load_store)
+        print(f"{now_ist():%H:%M:%S} footprint ready: normal volume for {len(fp.avg)} stocks", flush=True)
+
+    def fp_loop():
+        last_save = time.monotonic()
+        while now_ist() < stop_at:
+            time.sleep(2)
+            try:
+                fp.check_closed()
+                if time.monotonic() - last_save > 30:
+                    fp.save()
+                    last_save = time.monotonic()
+            except Exception as e:
+                print("footprint loop:", e, flush=True)
+
+    threading.Thread(target=prepare, daemon=True).start()
+    threading.Thread(target=fp_loop, daemon=True).start()
 
     def writer():
         while True:
@@ -158,6 +211,11 @@ def main():
             except SystemExit:
                 pass
     dump(names)
+    try:
+        fp.check_closed()
+        fp.save()
+    except Exception as e:
+        print("final footprint save failed:", e, flush=True)
     print(f"{now_ist():%H:%M:%S} stopped; {stats['ticks']} ticks, {stats['connects']} connections", flush=True)
 
 

@@ -39,6 +39,15 @@ class Alerts:
         self.sent = set()
         self.out = queue.Queue()
         self.data_stamp = None
+        self.footprint = None                     # set by live.py
+        # the morning and afternoon sessions overlap 14:32-14:52: only one of them sends
+        part = os.environ.get("PART", "")
+        self.hand_over = None
+        if part in ("1", "2"):
+            n = now_fn()
+            self.hand_over = n.replace(hour=14, minute=50, second=0, microsecond=0)
+        self.part = part
+        self.was_active = self.active()
         w = self._read_watch()
         self.watch = [s for s in w.get("stocks", []) if s in stocks]
         self.offset = w.get("offset", 0)
@@ -47,6 +56,27 @@ class Alerts:
                 self.trades = json.load(f)        # stock -> {side, entry, sl, tgt, status, at}
         except Exception:
             self.trades = {}
+
+    def active(self):
+        if self.hand_over is None:
+            return True
+        return (self.now() < self.hand_over) if self.part == "1" else (self.now() >= self.hand_over)
+
+    def _take_over(self):
+        """Afternoon session takes over at 14:50: pick up watchlist/trades changed since it started."""
+        subprocess.run(["git", "pull", "-q", "--rebase", "origin", "main"], capture_output=True, timeout=60)
+        w = self._read_watch()
+        try:
+            with open(TRADES_FILE) as f:
+                trades = json.load(f)
+        except Exception:
+            trades = self.trades
+        with self.lock:
+            self.watch = [s for s in w.get("stocks", []) if s in self.stocks]
+            self.offset = max(self.offset, w.get("offset", 0))
+            self.trades = trades
+        self.reload_zones(force=True)
+        print(f"{self.now():%H:%M:%S} alerts taken over from the morning session", flush=True)
 
     # ---------- watchlist ----------
     def _read_watch(self):
@@ -218,9 +248,21 @@ class Alerts:
             return
         if not force and stamp == self.data_stamp:
             return
+        try:                                       # fresh zones of every stock, written by each build
+            with open(os.path.join(SITE_DATA, "zones_all.json")) as f:
+                zall = json.load(f)
+        except Exception:
+            zall = {}
+        if self.footprint is not None and zall:
+            self.footprint.update_zones(zall)
         zones = {}
         for name in self.watch:
             zl = []
+            if name in zall:
+                for tf, k, b, t, s in zall[name]:
+                    zl.append((tf, "demand" if k == "d" else "supply", b, t, f"{name}|{tf}|{k}|{b}|{t}|{s}"))
+                zones[name] = zl
+                continue
             for tf in TFS:
                 try:
                     with open(os.path.join(SITE_DATA, name, f"{tf}.json")) as f:
@@ -237,6 +279,8 @@ class Alerts:
             self.data_stamp = stamp
 
     def on_price(self, name, ltp):
+        if self.hand_over is not None and not self.active():
+            return
         if name in self.trades:
             self.check_trade(name, ltp)
         zl = self.zones.get(name)
@@ -260,7 +304,12 @@ class Alerts:
         last_poll = 0
         while self.now() < stop_at:
             if time.monotonic() - last_poll > 8:
-                self.poll_telegram()
+                act = self.active()
+                if act and not self.was_active:
+                    self._take_over()
+                self.was_active = act
+                if act:
+                    self.poll_telegram()
                 self.reload_zones()
                 last_poll = time.monotonic()
             try:
