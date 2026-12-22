@@ -46,5 +46,13 @@
   "tgt": 10500.0,
   "status": "open",
   "at": "22-Dec 10:55"
+ },
+ "OBEROIRLTY": {
+  "side": "BUY",
+  "entry": 1773.0,
+  "sl": 1753.0,
+  "tgt": 1810.0,
+  "status": "open",
+  "at": "22-Dec 10:57"
  }
 }
