@@ -38,13 +38,5 @@
   "at": "17-Dec 10:30",
   "hit_at": "18-Dec 10:44:59",
   "hit_price": 4350.0
- },
- "GODREJPROP": {
-  "side": "BUY",
-  "entry": 1799.1,
-  "sl": 1780.0,
-  "tgt": 1845.0,
-  "status": "open",
-  "at": "21-Dec 11:56"
  }
 }
