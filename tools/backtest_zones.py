@@ -96,9 +96,23 @@ def build_zones(df):
     return allz
 
 
+RRS = (1.0, 1.5, 2.0, 3.0)
+
+
 def simulate(o, h, l, c, t0, entry, stop, long, hold, check_same=False):
+    """R for each target in RRS (R clipped to -3 so unadjusted splits/bonuses can't dominate)."""
+    out = {}
+    for rr in RRS:
+        r = _sim(o, h, l, c, t0, entry, stop, long, hold, check_same, rr)
+        if r is None:
+            return None
+        out[rr] = max(r, -3.0)
+    return out
+
+
+def _sim(o, h, l, c, t0, entry, stop, long, hold, check_same, RR):
     risk = (entry - stop) if long else (stop - entry)
-    if risk <= 0:
+    if risk <= 0 or risk < 0.0005 * entry:
         return None
     tgt = entry + RR * risk if long else entry - RR * risk
     cost_r = COST * entry / risk
@@ -125,8 +139,8 @@ def simulate(o, h, l, c, t0, entry, stop, long, hold, check_same=False):
     return ((c[t] - entry) if long else (entry - c[t])) / risk - cost_r
 
 
-def trades_for(df, tf):
-    """All trades of all variants for one stock/timeframe: list of (variant, type, R, features)."""
+def trades_for(df, tf, dzones=None, rng=None):
+    """All trades of all variants for one stock/timeframe: list of (variant, R-dict, features)."""
     if len(df) < 200:
         return []
     o, h, l, c = (df[k].values for k in ("open", "high", "low", "close"))
@@ -151,8 +165,18 @@ def trades_for(df, tf):
                 continue
             trend = (e50[t] > e200[t]) if long else (e50[t] < e200[t])
             age = t - z["created"]
+            htf = False
+            if dzones is not None and tf != "D":
+                day = df.index[t].normalize()
+                for dz in dzones:
+                    if dz["kind"] == z["kind"] and dz["start"] < day <= dz["stop"] and \
+                            dz["bottom"] <= top and bot <= dz["top"]:
+                        htf = True
+                        break
+            mins = df.index[t].hour * 60 + df.index[t].minute
             feat = dict(tf=tf, dep=round(z["dep"], 2), nb=z["nb"], h=round(height, 2), trend=bool(trend),
-                        age=age, long=long)
+                        age=age, long=long, htf=htf, tod=("D" if tf == "D" else "open" if mins < 600
+                                                          else "late" if mins >= 870 else "mid"))
             if not first_touch_done:
                 first_touch_done = True
                 entry = min(o[t], top) if long else max(o[t], bot)
@@ -162,6 +186,14 @@ def trades_for(df, tf):
                     r = simulate(o, h, l, c, t, entry, stop, long, hold, check_same=True)
                     if r is not None:
                         out.append((var, r, feat))
+                # random baseline: same direction and stop distance, random later candle, no zone
+                if rng is not None:
+                    u = int(rng.integers(200, len(c) - 2))
+                    dist = abs(entry - (bot - 0.25 * za if long else top + 0.25 * za))
+                    stop_r = c[u] - dist if long else c[u] + dist
+                    r = simulate(o, h, l, c, u, c[u], stop_r, long, hold)
+                    if r is not None:
+                        out.append(("random", r, feat))
                 # confirmation entry: first touching candle that closes back out of the zone
                 for u in range(t, min(z["end"] + 1, len(c))):
                     touched = (l[u] <= top) if long else (h[u] >= bot)
@@ -192,18 +224,25 @@ def trades_for(df, tf):
 def one_stock(path):
     name = os.path.basename(path).split(".")[0]
     res = []
+    rng = np.random.default_rng(abs(hash(name)) % 2 ** 32)
     try:
-        d15 = pd.read_pickle(path)
-        d15 = d15[~d15.index.duplicated(keep="last")].sort_index()
-        res += [(name, *x) for x in trades_for(d15, "15m")]
-        now = d15.index[-1] + pd.Timedelta(days=1)
-        for tf, m in (("60m", 60), ("75m", 75)):
-            res += [(name, *x) for x in trades_for(Z.resample_intraday(d15, m, now), tf)]
+        dzones = None
         dp = path.replace(".15.pkl.gz", ".D.pkl.gz")
         if os.path.exists(dp):
             dd = pd.read_pickle(dp)
             dd = dd[~dd.index.duplicated(keep="last")].sort_index()
-            res += [(name, *x) for x in trades_for(dd, "D")]
+            res += [(name, *x) for x in trades_for(dd, "D", rng=rng)]
+            if len(dd) >= 200:
+                dzones = [dict(kind=z["kind"], top=z["top"], bottom=z["bottom"],
+                               start=dd.index[z["created"]].normalize(),
+                               stop=dd.index[min(z["end"], len(dd) - 1)].normalize())
+                          for z in build_zones(dd)]
+        d15 = pd.read_pickle(path)
+        d15 = d15[~d15.index.duplicated(keep="last")].sort_index()
+        res += [(name, *x) for x in trades_for(d15, "15m", dzones, rng)]
+        now = d15.index[-1] + pd.Timedelta(days=1)
+        for tf, m in (("60m", 60), ("75m", 75)):
+            res += [(name, *x) for x in trades_for(Z.resample_intraday(d15, m, now), tf, dzones, rng)]
     except Exception as e:
         print("failed", name, e, flush=True)
     return res
@@ -227,7 +266,8 @@ def main():
             rows += r
             if i % 25 == 0:
                 print(i, len(rows), flush=True)
-    df = pd.DataFrame([dict(stock=s, var=v, R=r, **f) for s, v, r, f in rows])
+    df = pd.DataFrame([dict(stock=s, var=v, R=r[2.0], R1=r[1.0], R15=r[1.5], R3=r[3.0], **f)
+                       for s, v, r, f in rows])
     os.makedirs("research", exist_ok=True)
     df.to_csv("research/trades.csv.gz", index=False)
     report = {}
@@ -235,30 +275,36 @@ def main():
 
     def add(title, frame, by):
         lines.append(f"## {title}")
-        lines.append("| " + " | ".join(by) + " | trades | win % | SL % | avg R | total R |")
-        lines.append("|" + "---|" * (len(by) + 5))
+        lines.append("| " + " | ".join(by) + " | trades | win % | avg R @1R | @1.5R | @2R | @3R |")
+        lines.append("|" + "---|" * (len(by) + 6))
         for key, g in frame.groupby(by):
             key = key if isinstance(key, tuple) else (key,)
             s = stats(g["R"])
             report.setdefault(title, []).append(dict(zip(by, [str(k) for k in key]), **s))
             lines.append("| " + " | ".join(str(k) for k in key) +
-                         f" | {s['n']} | {s['win']} | {s['sl']} | {s['avgR']} | {s['totR']} |")
+                         f" | {s['n']} | {s['win']} | {g['R1'].mean():.3f} | {g['R15'].mean():.3f} | "
+                         f"{s['avgR']} | {g['R3'].mean():.3f} |")
         lines.append("")
 
-    add("By rule and timeframe", df, ["var", "tf"])
+    add("By rule and timeframe (win % is at the 2R target)", df, ["var", "tf"])
+    add("Higher-timeframe alignment (inside a live daily zone of the same kind)",
+        df[df["var"].isin(["touch_buf", "confirm", "fb_buf"]) & (df["tf"] != "D")], ["var", "htf"])
+    add("Time of day (intraday)", df[df["var"].isin(["touch_buf", "confirm"]) & (df["tf"] != "D")], ["var", "tod"])
     base = df[df["var"].isin(["touch", "confirm", "fb"])]
     add("Trend filter (EMA50 vs EMA200 in trade direction)", base, ["var", "trend"])
     df["depb"] = pd.cut(df["dep"], [0, 2, 3, 4, 99], labels=["<2", "2-3", "3-4", "4+"]).astype(str)
     df["hb"] = pd.cut(df["h"], [-1, 0.5, 1, 2, 99], labels=["<0.5", "0.5-1", "1-2", "2+"]).astype(str)
     df["ageb"] = pd.cut(df["age"], [0, 20, 100, 500, 10 ** 9], labels=["<20", "20-100", "100-500", "500+"]).astype(str)
-    sub = df[df["var"].isin(["touch", "confirm"])]
+    sub = df[df["var"].isin(["touch_buf", "confirm"])]
     add("Departure strength (x ATR)", sub, ["var", "depb"])
     add("Zone height (x ATR)", sub, ["var", "hb"])
     add("Base candles", sub, ["var", "nb"])
     add("Zone age at touch (candles)", sub, ["var", "ageb"])
     add("Long vs short", sub, ["var", "long"])
-    good = df[(df["trend"]) & (df["dep"] >= 2) & (df["h"] <= 1.0)]
-    add("Combined: trend + departure >= 2 ATR + zone height <= 1 ATR", good, ["var", "tf"])
+    good = df[(df["trend"]) & (df["htf"] | (df["tf"] == "D")) & (df["h"] >= 0.5)]
+    add("Combined: trend + daily-zone alignment + zone height >= 0.5 ATR", good, ["var", "tf"])
+    fresh = df[(df["age"] < 100) & (df["h"] >= 0.5) & (df["nb"] >= 2)]
+    add("Combined: fresh (<100 candles) + height >= 0.5 ATR + 2-4 base candles", fresh, ["var", "tf"])
     with open("research/results.json", "w") as f:
         json.dump(report, f)
     with open("research/results.md", "w") as f:
