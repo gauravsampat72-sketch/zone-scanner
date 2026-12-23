@@ -29,6 +29,12 @@ jobs:
       - name: Run backtest
         env:
           ORB_COST: ${{ inputs.cost || '0.0012' }}
+          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_PIN: ${{ secrets.ANGEL_PIN }}
+          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: python tools/${{ inputs.script || 'backtest_zones.py' }}
       - uses: actions/upload-artifact@v4
         with:
