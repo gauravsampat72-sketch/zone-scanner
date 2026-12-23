@@ -39,16 +39,6 @@
   "hit_at": "18-Dec 10:44:59",
   "hit_price": 4350.0
  },
- "BAJAJ-AUTO": {
-  "side": "BUY",
-  "entry": 10280.0,
-  "sl": 10199.0,
-  "tgt": 10500.0,
-  "status": "sl",
-  "at": "22-Dec 10:55",
-  "hit_at": "22-Dec 12:41:17",
-  "hit_price": 10198.0
- },
  "OBEROIRLTY": {
   "side": "BUY",
   "entry": 1773.0,
