@@ -1,0 +1,27 @@
+name: Zone backtest
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Restore stored history (read only)
+        uses: actions/cache/restore@v4
+        with:
+          path: store
+          key: store-research-none-${{ github.run_id }}
+          restore-keys: store-
+      - run: pip install -r requirements.txt
+      - name: Backtest zone rules
+        run: python tools/backtest_zones.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zone-backtest
+          path: research/
