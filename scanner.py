@@ -82,11 +82,20 @@ def bot_username():
 
 
 def telegram(text):
+    """Send to Telegram. A network hiccup is retried and never stops the scan."""
     token, chat = env("TG_BOT_TOKEN"), env("TG_CHAT_ID")
     for i in range(0, len(text), 3900):
-        requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                      data={"chat_id": chat, "text": text[i:i + 3900],
-                            "disable_web_page_preview": "true"}, timeout=30)
+        for attempt in range(3):
+            try:
+                requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                              data={"chat_id": chat, "text": text[i:i + 3900],
+                                    "disable_web_page_preview": "true"}, timeout=30)
+                break
+            except Exception as e:
+                if attempt == 2:
+                    print("telegram send failed:", e, flush=True)
+                else:
+                    time.sleep(3 * (attempt + 1))
 
 
 def login():
