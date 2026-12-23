@@ -299,10 +299,11 @@ def chart_file(df, zones, events, ended):
         "dt": [(b - a) // 60 for a, b in zip(secs, secs[1:])],
         "p": flat,
         "z": [{"k": z["kind"][0], "t": round(float(z["top"]), 2), "b": round(float(z["bottom"]), 2),
-               "s": epoch(df.index[z["created"]]), "x": bool(z["touched"])} for z in zones],
+               "s": epoch(df.index[z.get("start", z["created"])]), "x": bool(z["touched"])} for z in zones],
         # zones that gave a signal and later ended (broken = closed beyond): drawn dotted
         "zb": [{"k": z["kind"][0], "t": round(float(z["top"]), 2), "b": round(float(z["bottom"]), 2),
-                "s": epoch(df.index[z["created"]]), "e": epoch(df.index[z["end"]]), "br": z["broken"]}
+                "s": epoch(df.index[z.get("start", z["created"])]), "e": epoch(df.index[z["end"]]),
+                "br": z["broken"]}
                for z in ended],
         # buy/sell marks: [time, "B"/"S", "t" touch / "f" false breakout, stop]
         "g": [[epoch(df.index[e["i"]]), e["side"], e["type"][0], round(e["stop"], 2)] for e in events],
