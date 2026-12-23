@@ -34,8 +34,57 @@ def ema(x, n):
     return pd.Series(x).ewm(span=n, adjust=False).mean().values
 
 
+def build_zones_new(df):
+    """Zones with the current marking rules in zones.py (v2), with life and metadata."""
+    n = len(df)
+    o, h, l, c = (df[k].values for k in ("open", "high", "low", "close"))
+    a = Z.atr(df)
+    body = np.abs(c - o)
+    alive, pending, allz, used = [], [], [], set()
+    for t in range(n):
+        for z in list(pending):
+            if t <= z["created"]:
+                continue
+            need = max(Z.LEG_OUT * (z["top"] - z["bottom"]), z["atr"])
+            if z["kind"] == "demand":
+                back, away = l[t] <= z["top"], h[t] >= z["top"] + need
+            else:
+                back, away = h[t] >= z["bottom"], l[t] <= z["bottom"] - need
+            if back:
+                pending.remove(z)
+            elif away:
+                pending.remove(z)
+                z["created"] = t
+                alive.append(z)
+                allz.append(z)
+                same = [x for x in alive if x["kind"] == z["kind"]]
+                if len(same) > Z.MAX_ZONES:
+                    same[0]["end"] = t
+                    alive.remove(same[0])
+        for z in list(alive):
+            if t <= z["created"]:
+                continue
+            if (z["kind"] == "demand" and c[t] < z["bottom"]) or (z["kind"] == "supply" and c[t] > z["top"]):
+                z["end"] = t
+                alive.remove(z)
+        d = Z.detect_zone(t, o, h, l, c, a, body)
+        if d is None or d["base0"] in used:
+            continue
+        used.add(d["base0"])
+        z = dict(kind=d["kind"], top=d["top"], bottom=d["bottom"], created=t, end=n, atr=a[t],
+                 dep=d["dep"], nb=d["nb"])
+        if any(x["kind"] == z["kind"] and x["created"] >= t - (Z.MAX_DEP + Z.MAX_BASE)
+               and x["bottom"] <= z["top"] and z["bottom"] <= x["top"] for x in alive + pending):
+            continue
+        pending.append(z)
+    return allz
+
+
+OLD_MAX_BASE = 4
+
+
 def build_zones(df):
-    """Same zone rules as zones.analyze_full, but returns every zone with its life and metadata."""
+    """The OLD marking rules (before v2), kept for comparison."""
     n = len(df)
     o, h, l, c = (df[k].values for k in ("open", "high", "low", "close"))
     a = Z.atr(df)
@@ -64,7 +113,7 @@ def build_zones(df):
         if dep_start is None:
             continue
         nb = 0
-        for i in range(1, Z.MAX_BASE + 1):
+        for i in range(1, OLD_MAX_BASE + 1):
             j = dep_start - i
             if j < 0 or np.isnan(a[j]) or body[j] > Z.BASE_MULT * a[j]:
                 break
@@ -84,7 +133,7 @@ def build_zones(df):
             z = dict(kind="supply", top=hw, bottom=lb)
         z.update(created=t, end=n, atr=a[t], dep=abs(c[t] - o[dep_start]) / a[t], nb=nb, depk=dep_k,
                  base0=b0)
-        if any(x["kind"] == z["kind"] and x["created"] >= t - (Z.MAX_DEP + Z.MAX_BASE)
+        if any(x["kind"] == z["kind"] and x["created"] >= t - (Z.MAX_DEP + OLD_MAX_BASE)
                and x["bottom"] <= z["top"] and z["bottom"] <= x["top"] for x in alive):
             continue
         alive.append(z)
@@ -139,7 +188,7 @@ def _sim(o, h, l, c, t0, entry, stop, long, hold, check_same, RR):
     return ((c[t] - entry) if long else (entry - c[t])) / risk - cost_r
 
 
-def trades_for(df, tf, dzones=None, rng=None):
+def trades_for(df, tf, dzones=None, rng=None, marking="old"):
     """All trades of all variants for one stock/timeframe: list of (variant, R-dict, features)."""
     if len(df) < 200:
         return []
@@ -148,7 +197,7 @@ def trades_for(df, tf, dzones=None, rng=None):
     e50, e200 = ema(c, 50), ema(c, 200)
     hold = MAX_HOLD[tf]
     out = []
-    for z in build_zones(df):
+    for z in (build_zones_new(df) if marking == "new" else build_zones(df)):
         long = z["kind"] == "demand"
         top, bot, za = z["top"], z["bottom"], z["atr"]
         height = (top - bot) / za if za else 0
@@ -179,6 +228,14 @@ def trades_for(df, tf, dzones=None, rng=None):
                                                           else "late" if mins >= 870 else "mid"))
             if not first_touch_done:
                 first_touch_done = True
+                held = -1.0
+                for u in range(t, min(len(c), t + MAX_HOLD[tf])):
+                    if (long and h[u] >= top + za) or (not long and l[u] <= bot - za):
+                        held = 1.0
+                        break
+                    if (long and c[u] < bot) or (not long and c[u] > top):
+                        break
+                out.append(("held", {rr: held for rr in RRS}, feat))
                 entry = min(o[t], top) if long else max(o[t], bot)
                 # current rule: stop exactly at the far edge of the zone
                 for var, stop in (("touch", bot if long else top),
@@ -187,7 +244,7 @@ def trades_for(df, tf, dzones=None, rng=None):
                     if r is not None:
                         out.append((var, r, feat))
                 # random baseline: same direction and stop distance, random later candle, no zone
-                if rng is not None:
+                if rng is not None and marking == "old":
                     u = int(rng.integers(200, len(c) - 2))
                     dist = abs(entry - (bot - 0.25 * za if long else top + 0.25 * za))
                     stop_r = c[u] - dist if long else c[u] + dist
@@ -222,6 +279,10 @@ def trades_for(df, tf, dzones=None, rng=None):
 
 
 def one_stock(path):
+    return [(n, m + ":" + v, r, f) for m in ("old", "new") for n, v, r, f in _one_stock(path, m)]
+
+
+def _one_stock(path, marking):
     name = os.path.basename(path).split(".")[0]
     res = []
     rng = np.random.default_rng(abs(hash(name)) % 2 ** 32)
@@ -231,18 +292,18 @@ def one_stock(path):
         if os.path.exists(dp):
             dd = pd.read_pickle(dp)
             dd = dd[~dd.index.duplicated(keep="last")].sort_index()
-            res += [(name, *x) for x in trades_for(dd, "D", rng=rng)]
+            res += [(name, *x) for x in trades_for(dd, "D", rng=rng, marking=marking)]
             if len(dd) >= 200:
                 dzones = [dict(kind=z["kind"], top=z["top"], bottom=z["bottom"],
                                start=dd.index[z["created"]].normalize(),
                                stop=dd.index[min(z["end"], len(dd) - 1)].normalize())
-                          for z in build_zones(dd)]
+                          for z in (build_zones_new(dd) if marking == "new" else build_zones(dd))]
         d15 = pd.read_pickle(path)
         d15 = d15[~d15.index.duplicated(keep="last")].sort_index()
-        res += [(name, *x) for x in trades_for(d15, "15m", dzones, rng)]
+        res += [(name, *x) for x in trades_for(d15, "15m", dzones, rng, marking)]
         now = d15.index[-1] + pd.Timedelta(days=1)
         for tf, m in (("60m", 60), ("75m", 75)):
-            res += [(name, *x) for x in trades_for(Z.resample_intraday(d15, m, now), tf, dzones, rng)]
+            res += [(name, *x) for x in trades_for(Z.resample_intraday(d15, m, now), tf, dzones, rng, marking)]
     except Exception as e:
         print("failed", name, e, flush=True)
     return res
@@ -286,25 +347,21 @@ def main():
                          f"{s['avgR']} | {g['R3'].mean():.3f} |")
         lines.append("")
 
-    add("By rule and timeframe (win % is at the 2R target)", df, ["var", "tf"])
-    add("Higher-timeframe alignment (inside a live daily zone of the same kind)",
-        df[df["var"].isin(["touch_buf", "confirm", "fb_buf"]) & (df["tf"] != "D")], ["var", "htf"])
-    add("Time of day (intraday)", df[df["var"].isin(["touch_buf", "confirm"]) & (df["tf"] != "D")], ["var", "tod"])
-    base = df[df["var"].isin(["touch", "confirm", "fb"])]
-    add("Trend filter (EMA50 vs EMA200 in trade direction)", base, ["var", "trend"])
-    df["depb"] = pd.cut(df["dep"], [0, 2, 3, 4, 99], labels=["<2", "2-3", "3-4", "4+"]).astype(str)
-    df["hb"] = pd.cut(df["h"], [-1, 0.5, 1, 2, 99], labels=["<0.5", "0.5-1", "1-2", "2+"]).astype(str)
-    df["ageb"] = pd.cut(df["age"], [0, 20, 100, 500, 10 ** 9], labels=["<20", "20-100", "100-500", "500+"]).astype(str)
-    sub = df[df["var"].isin(["touch_buf", "confirm"])]
-    add("Departure strength (x ATR)", sub, ["var", "depb"])
-    add("Zone height (x ATR)", sub, ["var", "hb"])
-    add("Base candles", sub, ["var", "nb"])
-    add("Zone age at touch (candles)", sub, ["var", "ageb"])
-    add("Long vs short", sub, ["var", "long"])
+    df["marking"] = df["var"].str.split(":").str[0]
+    df["rule"] = df["var"].str.split(":").str[1]
+    add("Zone holds on first touch (win % = moved 1 ATR away before closing through it)",
+        df[df["rule"] == "held"], ["marking", "tf"])
+    add("By rule and timeframe (win % is at the 2R target)", df[df["rule"] != "held"], ["rule", "tf", "marking"])
+    add("Zone height (x ATR) - new marking", df[(df["marking"] == "new") & df["rule"].isin(["held", "confirm"])]
+        .assign(hb=lambda x: pd.cut(x["h"], [-1, 0.5, 1, 2, 99], labels=["<0.5", "0.5-1", "1-2", "2+"]).astype(str)),
+        ["rule", "hb"])
+    add("Base candles - new marking", df[(df["marking"] == "new") & df["rule"].isin(["held", "confirm"])],
+        ["rule", "nb"])
     good = df[(df["trend"]) & (df["htf"] | (df["tf"] == "D")) & (df["h"] >= 0.5)]
-    add("Combined: trend + daily-zone alignment + zone height >= 0.5 ATR", good, ["var", "tf"])
-    fresh = df[(df["age"] < 100) & (df["h"] >= 0.5) & (df["nb"] >= 2)]
-    add("Combined: fresh (<100 candles) + height >= 0.5 ATR + 2-4 base candles", fresh, ["var", "tf"])
+    add("Combined: trend + daily-zone alignment + zone height >= 0.5 ATR", good, ["rule", "tf", "marking"])
+    cnt = df[df["rule"] == "held"].groupby(["marking", "tf"]).size()
+    lines.append("## Zones touched (count)")
+    lines.append(cnt.to_string())
     with open("research/results.json", "w") as f:
         json.dump(report, f)
     with open("research/results.md", "w") as f:
