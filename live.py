@@ -169,7 +169,7 @@ def main():
         print(f"{now_ist():%H:%M:%S} footprint ready: normal volume for {len(fp.avg)} stocks", flush=True)
 
     def fp_loop():
-        last_save = time.monotonic()
+        last_save = last_hist = time.monotonic()
         while now_ist() < stop_at:
             time.sleep(2)
             try:
@@ -177,6 +177,9 @@ def main():
                 if time.monotonic() - last_save > 30:
                     fp.save()
                     last_save = time.monotonic()
+                if time.monotonic() - last_hist > 600:
+                    fp.save_history()
+                    last_hist = time.monotonic()
             except Exception as e:
                 print("footprint loop:", e, flush=True)
 
@@ -214,6 +217,7 @@ def main():
     try:
         fp.check_closed()
         fp.save()
+        fp.save_history()
     except Exception as e:
         print("final footprint save failed:", e, flush=True)
     print(f"{now_ist():%H:%M:%S} stopped; {stats['ticks']} ticks, {stats['connects']} connections", flush=True)

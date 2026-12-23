@@ -31,6 +31,8 @@ from urllib.parse import quote
 FP_DIR = os.path.join("store", "fp")
 SIGNALS_FILE = os.path.join(FP_DIR, "_signals.json")
 KEEP_DAYS = 3
+HIST_DIR = os.path.join("store", "fp_hist")   # compact per-candle history for backtests
+HIST_DAYS = 120                                # calendar days kept
 STEPS = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100]
 GAP_SECONDS = 30            # no tick for this long: the volume in between has unknown direction
 RVOL_MIN = 1.5
@@ -177,6 +179,48 @@ class Footprint:
             except Exception:
                 continue
 
+    def save_history(self):
+        """Compact footprint per 5-minute candle, kept HIST_DAYS for later backtests:
+        {date: [[t, v, d, buy_low, sell_low, buy_high, sell_high], ...]} where low/high =
+        the bottom/top third of the candle's traded price range."""
+        os.makedirs(HIST_DIR, exist_ok=True)
+        cutoff = (datetime.strptime(self.today, "%Y-%m-%d") - timedelta(days=HIST_DAYS)).strftime("%Y-%m-%d")
+        with self.lock:
+            todays = {}
+            for name in set(self.c) | set(self.base):
+                rows = {t: parse_row(r) for t, r in self.base.get(name, {}).items()}
+                for t, cd in self.c.get(name, {}).items():
+                    if t not in rows or cd.v >= rows[t][1]:
+                        rows[t] = (t, cd.v, cd.d, dict(cd.lv))
+                todays[name] = rows
+        for name, rows in todays.items():
+            out = []
+            for t in sorted(rows):
+                _, v, d, lv = rows[t]
+                if not lv:
+                    out.append([t, int(v), int(d), 0, 0, 0, 0])
+                    continue
+                lo, hi = min(lv), max(lv)
+                span = hi - lo
+                bl = sl = bh = sh = 0
+                for k, (b, s_) in lv.items():
+                    if span and k <= lo + span / 3:
+                        bl += b; sl += s_
+                    if span and k >= hi - span / 3:
+                        bh += b; sh += s_
+                out.append([t, int(v), int(d), int(bl), int(sl), int(bh), int(sh)])
+            path = os.path.join(HIST_DIR, f"{name.replace('/', '_')}.json")
+            try:
+                with open(path) as f:
+                    hist = json.load(f)
+            except Exception:
+                hist = {}
+            hist[self.today] = out
+            hist = {k: v for k, v in hist.items() if k >= cutoff}
+            with open(path + ".tmp", "w") as f:
+                json.dump(hist, f, separators=(",", ":"))
+            os.replace(path + ".tmp", path)
+
     def save(self):
         with self.lock:
             out = {}
@@ -192,7 +236,7 @@ class Footprint:
                 keep = sorted(days)[-KEEP_DAYS:]
                 out[name] = {"days": {k: days[k] for k in keep}}
             sig = {k: v for k, v in self.signals.items() if k >= (datetime.strptime(self.today, "%Y-%m-%d")
-                                                                     - timedelta(days=15)).strftime("%Y-%m-%d")}
+                                                                     - timedelta(days=HIST_DAYS)).strftime("%Y-%m-%d")}
         for name, data in out.items():
             path = os.path.join(FP_DIR, f"{name.replace('/', '_')}.json")
             with open(path + ".tmp", "w") as f:
