@@ -38,13 +38,5 @@
   "at": "17-Dec 10:30",
   "hit_at": "18-Dec 10:44:59",
   "hit_price": 4350.0
- },
- "OBEROIRLTY": {
-  "side": "SELL",
-  "entry": 1787.0,
-  "sl": 1820.0,
-  "tgt": 1730.0,
-  "status": "open",
-  "at": "23-Dec 11:51"
  }
 }
