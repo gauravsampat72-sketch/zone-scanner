@@ -1,6 +1,10 @@
 name: Zone backtest
 on:
   workflow_dispatch:
+    inputs:
+      script:
+        description: "Backtest script in tools/"
+        default: backtest_zones.py
 permissions:
   contents: read
 jobs:
@@ -19,8 +23,8 @@ jobs:
           key: store-research-none-${{ github.run_id }}
           restore-keys: store-
       - run: pip install -r requirements.txt
-      - name: Backtest zone rules
-        run: python tools/backtest_zones.py
+      - name: Run backtest
+        run: python tools/${{ inputs.script || 'backtest_zones.py' }}
       - uses: actions/upload-artifact@v4
         with:
           name: zone-backtest
