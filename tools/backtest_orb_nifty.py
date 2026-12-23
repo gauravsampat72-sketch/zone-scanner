@@ -30,8 +30,10 @@ import scanner as SC  # noqa: E402
 COST = float(os.environ.get("ORB_COST", "0.0004"))
 UNTIL = 14 * 60 + 30
 TOKEN = "99926000"
-VARIANTS = [dict(rev=True, stop="tight"), dict(rev=False, stop="tight"),
-            dict(rev=True, stop="first"), dict(rev=False, stop="first")]
+# stop: "latest" = every new trigger moves the SL of ALL qty to that day's OR (Karan's rule),
+#       "tight" = each qty keeps its own SL, the tightest one closes all, "first" = first qty's SL
+VARIANTS = [dict(rev=True, stop="latest"), dict(rev=False, stop="latest"),
+            dict(rev=True, stop="tight"), dict(rev=False, stop="tight")]
 
 
 def load_nifty():
@@ -75,6 +77,8 @@ def run(days, v):
     def stop_level():
         if v["stop"] == "first":
             return units[0]["sl"]
+        if v["stop"] == "latest":
+            return units[-1]["sl"]
         return max(u["sl"] for u in units) if side == 1 else min(u["sl"] for u in units)
 
     for date, t, o, h, l, c in days:
