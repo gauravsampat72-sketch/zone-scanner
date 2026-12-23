@@ -27,7 +27,7 @@ from itertools import product
 import numpy as np
 import pandas as pd
 
-COST = 0.0012
+COST = float(os.environ.get("ORB_COST", "0.0012"))   # per leg
 EXIT_AT = 15 * 60 + 10           # exit at the close of the 15:10 candle (= 15:15)
 VARIANTS = [dict(orm=orm, stop=stop, exit=ex, until=until, vol=vol)
             for orm, stop, ex, until, vol in product((15, 30), ("or", "mid"), ("eod", "2R"),

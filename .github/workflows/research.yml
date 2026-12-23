@@ -5,6 +5,9 @@ on:
       script:
         description: "Backtest script in tools/"
         default: backtest_zones.py
+      cost:
+        description: "Expenses per leg (ORB backtest), e.g. 0.0006"
+        default: "0.0012"
 permissions:
   contents: read
 jobs:
@@ -24,6 +27,8 @@ jobs:
           restore-keys: store-
       - run: pip install -r requirements.txt
       - name: Run backtest
+        env:
+          ORB_COST: ${{ inputs.cost || '0.0012' }}
         run: python tools/${{ inputs.script || 'backtest_zones.py' }}
       - uses: actions/upload-artifact@v4
         with:
