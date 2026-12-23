@@ -261,7 +261,7 @@ def trades_for(df, tf, dzones=None, rng=None, marking="old"):
                         stop = lo - 0.25 * za if long else lo + 0.25 * za
                         r = simulate(o, h, l, c, u, c[u], stop, long, hold)
                         if r is not None:
-                            out.append(("confirm", r, dict(feat, age=u - z["created"])))
+                            out.append(("confirm", r, dict(feat, age=u - z["created"], ts=str(df.index[u]))))
                         break
                     if (long and c[u] < bot) or (not long and c[u] > top):
                         break
@@ -279,7 +279,8 @@ def trades_for(df, tf, dzones=None, rng=None, marking="old"):
 
 
 def one_stock(path):
-    return [(n, m + ":" + v, r, f) for m in ("old", "new") for n, v, r, f in _one_stock(path, m)]
+    return [(n, m + ":" + v, r, f) for m in ("new",) for n, v, r, f in _one_stock(path, m)
+            if v == "confirm"]
 
 
 def _one_stock(path, marking):
@@ -347,21 +348,31 @@ def main():
                          f"{s['avgR']} | {g['R3'].mean():.3f} |")
         lines.append("")
 
-    df["marking"] = df["var"].str.split(":").str[0]
-    df["rule"] = df["var"].str.split(":").str[1]
-    add("Zone holds on first touch (win % = moved 1 ATR away before closing through it)",
-        df[df["rule"] == "held"], ["marking", "tf"])
-    add("By rule and timeframe (win % is at the 2R target)", df[df["rule"] != "held"], ["rule", "tf", "marking"])
-    add("Zone height (x ATR) - new marking", df[(df["marking"] == "new") & df["rule"].isin(["held", "confirm"])]
-        .assign(hb=lambda x: pd.cut(x["h"], [-1, 0.5, 1, 2, 99], labels=["<0.5", "0.5-1", "1-2", "2+"]).astype(str)),
-        ["rule", "hb"])
-    add("Base candles - new marking", df[(df["marking"] == "new") & df["rule"].isin(["held", "confirm"])],
-        ["rule", "nb"])
-    good = df[(df["trend"]) & (df["htf"] | (df["tf"] == "D")) & (df["h"] >= 0.5)]
-    add("Combined: trend + daily-zone alignment + zone height >= 0.5 ATR", good, ["rule", "tf", "marking"])
-    cnt = df[df["rule"] == "held"].groupby(["marking", "tf"]).size()
-    lines.append("## Zones touched (count)")
-    lines.append(cnt.to_string())
+    a = df[(df["trend"]) & (df["htf"] | (df["tf"] == "D")) & (df["h"] >= 0.5)].copy()
+    a["ts"] = pd.to_datetime(a["ts"])
+    lines.append("## Grade A (new zones, confirmation entry, SL 0.25 ATR beyond, trend, daily zone, height >= 0.5 ATR)")
+    lines.append("| tf | target | trades | target hit % | in profit % | avg R | total R | worst losing streak | max drawdown R | trades/month |")
+    lines.append("|---|---|---|---|---|---|---|---|---|---|")
+    for tf in ["15m", "60m", "75m", "D", "60m+75m+D"]:
+        g = a[a["tf"].isin(["60m", "75m", "D"])] if "+" in tf else a[a["tf"] == tf]
+        g = g.sort_values("ts")
+        months = max(1.0, (g["ts"].max() - g["ts"].min()).days / 30.4) if len(g) else 1
+        for col, rr in (("R1", 1.0), ("R15", 1.5), ("R", 2.0), ("R3", 3.0)):
+            r = g[col].values
+            if not len(r):
+                continue
+            hit = (r >= rr - 0.2).mean() * 100
+            streak = cur = 0
+            for x in r:
+                cur = cur + 1 if x < 0 else 0
+                streak = max(streak, cur)
+            eq = np.cumsum(r)
+            dd = float((np.maximum.accumulate(eq) - eq).max())
+            lines.append(f"| {tf} | {rr}R | {len(r)} | {hit:.1f} | {(r > 0).mean() * 100:.1f} | {r.mean():.3f} | "
+                         f"{r.sum():.0f} | {streak} | {dd:.0f} | {len(r) / months:.0f} |")
+    lines.append("")
+    a["year"] = a["ts"].dt.year
+    add("Grade A by year (60m, 75m, D) - 3R", a[a["tf"] != "15m"].assign(R=a["R3"]), ["year"])
     with open("research/results.json", "w") as f:
         json.dump(report, f)
     with open("research/results.md", "w") as f:
